@@ -1,41 +1,12 @@
+import runpy
 import sys
 import time
-from importlib.abc import Loader, MetaPathFinder
-from importlib.machinery import ModuleSpec
+from importlib import import_module
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-
-class _PyoaevLoader(Loader):
-    def create_module(self, spec):
-        module = MagicMock()
-        module.__name__ = spec.name
-        module.__package__ = spec.name
-        module.__path__ = []
-        module.__spec__ = spec
-        return module
-
-    def exec_module(self, module):
-        return None
-
-
-class _PyoaevFinder(MetaPathFinder):
-    def find_spec(self, fullname, path, target=None):
-        if fullname == "pyoaev" or fullname.startswith("pyoaev."):
-            return ModuleSpec(fullname, _PyoaevLoader(), is_package=True)
-        return None
-
-
-_finder = _PyoaevFinder()
-sys.meta_path.insert(0, _finder)
-try:
-    from netexec.openaev_netexec import OpenAEVNetExecInjector
-finally:
-    sys.meta_path.remove(_finder)
-    for _name in list(sys.modules):
-        if _name == "pyoaev" or _name.startswith("pyoaev."):
-            del sys.modules[_name]
+from netexec.openaev_netexec import OpenAEVNetExecInjector
 
 
 class _Logger:
@@ -73,6 +44,17 @@ def _inject_message():
 
 
 class AssetGroupExecutionMessageTest(TestCase):
+    def test_import_preserves_existing_sdk_modules_and_finders(self):
+        package = MagicMock()
+        helpers = MagicMock()
+        finders = sys.meta_path.copy()
+
+        with patch.dict(sys.modules, {"pyoaev": package, "pyoaev.helpers": helpers}):
+            runpy.run_path(__file__)
+            self.assertIs(import_module("pyoaev"), package)
+            self.assertIs(import_module("pyoaev.helpers"), helpers)
+        self.assertEqual(sys.meta_path, finders)
+
     def test_asset_group_inject_reports_the_group_name(self):
         injector = OpenAEVNetExecInjector.__new__(OpenAEVNetExecInjector)
         callbacks = []
