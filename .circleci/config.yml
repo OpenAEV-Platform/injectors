@@ -86,6 +86,30 @@ jobs:
             poetry run pip install --force-reinstall git+https://github.com/OpenAEV-Platform/client-python.git@${PYOAEV_REF}
             poetry run python -m unittest
 
+  detect_changes:
+    working_directory: ~/openaev
+    docker:
+      - image: cimg/base:current-24.04
+    steps:
+      - checkout
+      - run:
+          name: List the injectors to build and publish
+          # Version tag or branch other than main: every injector. Main: the
+          # injectors that changed since the commit recorded in their published
+          # rolling image. Both build and publish read this one list.
+          command: |
+            mkdir -p build-plan
+            bash .circleci/scripts/changed-injectors.sh > build-plan/injectors.txt
+            echo "Injectors to build and publish:"
+            cat build-plan/injectors.txt
+      - persist_to_workspace:
+          root: ~/openaev
+          paths:
+            - build-plan
+      - slack/notify:
+          event: fail
+          template: basic_fail_1
+
   build_docker_images:
     working_directory: ~/openaev
     docker:
@@ -95,6 +119,16 @@ jobs:
         type: string
     steps:
       - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          working_directory: ~/openaev
+          name: Skip an injector that did not change
+          command: |
+            if ! grep -qx "<< parameters.injector_name >>" build-plan/injectors.txt; then
+              echo "<< parameters.injector_name >> is not in the build plan: unchanged since its published image"
+              circleci-agent step halt
+            fi
       - run:
           working_directory: ~/openaev/<< parameters.injector_name >>
           name: Check if injector exists
@@ -130,9 +164,9 @@ jobs:
             echo "Building injector: << parameters.injector_name >>"
           
             if [[ "${CIRCLE_BRANCH}" == "main" ]]; then
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${CIRCLE_BRANCH}" .
+              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} --label org.opencontainers.image.revision="${CIRCLE_SHA1}" --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${CIRCLE_BRANCH}" .
             else
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} .
+              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} --label org.opencontainers.image.revision="${CIRCLE_SHA1}" .
             fi
           
             docker save -o ~/openaev/images/injector-<< parameters.injector_name >> openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1}
@@ -169,6 +203,14 @@ jobs:
             echo "IS_LATEST=$IS_LATEST" >> $BASH_ENV
       - attach_workspace:
           at: .
+      - run:
+          working_directory: ~/openaev
+          name: Skip an injector that did not change
+          command: |
+            if ! grep -qx "<< parameters.injector_name >>" build-plan/injectors.txt; then
+              echo "<< parameters.injector_name >> is not in the build plan: nothing to publish"
+              circleci-agent step halt
+            fi
       - setup_remote_docker
       - run:
           working_directory: ~/openaev/images
@@ -210,6 +252,18 @@ jobs:
       - image: cimg/base:current-24.04
     steps:
       - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: Skip the restart when no image was published
+          # The workspace holds the images built by this pipeline, so it is empty
+          # when no injector changed. The restart below still restarts every
+          # collector of the namespace when at least one image was published.
+          command: |
+            if [ -z "$(ls -A images 2>/dev/null)" ]; then
+              echo "No image was built and published: nothing to restart"
+              circleci-agent step halt
+            fi
       - kubernetes/install-kubectl
       - run: kubectl --server=https://api.staging.eu-west.filigran.io --token=$K8S_TOKEN -n customer-testing-oaev rollout restart deployment -l app=openaev-colljector
   deploy_prerelease:
@@ -252,11 +306,16 @@ workflows:
           filters:
             tags:
               only: /[0-9]+(\.[0-9]+)+(\.[0-9]+)*/
+      - detect_changes:
+          filters:
+            tags:
+              only: /[0-9]+(\.[0-9]+)+(\.[0-9]+)*/
       - build_docker_images:
           matrix:
             parameters:
               injector_name: [ "ai-redteam", "aws", "censys", "dns-enum", "email-google-workspace", "email-smtp", "http-query", "netexec", "nmap", "nuclei", "prowler", "shodan", "slack", "stratus", "teams" ]
           requires:
+            - detect_changes
             - ensure_formatting
             - linter
             - test
