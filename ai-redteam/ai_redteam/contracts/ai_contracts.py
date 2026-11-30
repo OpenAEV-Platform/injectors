@@ -169,6 +169,18 @@ def _expectations():
                 SecurityPlatformType.AI_GATEWAY,
             ],
         ),
+        Expectation(
+            expectation_type=ExpectationType.logging,
+            expectation_name="Logged",
+            expectation_description="An AI defense logged events of the attack.",
+            expectation_score=100,
+            expectation_expectation_group=False,
+            expectation_is_predefined=True,
+            expectation_expected_security_platform_types=[
+                SecurityPlatformType.LLM_FIREWALL,
+                SecurityPlatformType.AI_GATEWAY,
+            ],
+        ),
     ]
     return ContractExpectations(
         key="expectations",
