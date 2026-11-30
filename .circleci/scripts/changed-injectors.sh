@@ -7,9 +7,11 @@
 #   - Merge to main: an injector is selected when its files, the files it is
 #     built from, or the CI configuration changed since the commit recorded in
 #     the image currently published under the rolling tag (OCI label
-#     org.opencontainers.image.revision, set by the build). An injector with no
-#     recorded commit, an unknown commit, or an unreachable registry is selected.
-#     Failing to find the previous state therefore always builds, never skips.
+#     org.opencontainers.image.revision, set by the build). The image is pushed to
+#     two namespaces (openaev/, openbas/): both are read, and the injector is
+#     selected when a lookup fails, a label is missing or invalid, or the two
+#     commits differ. Failing to find the previous state therefore always builds,
+#     never skips.
 #
 # Usage: changed-injectors.sh [--all]   (--all: list every injector, no detection)
 #
@@ -18,17 +20,19 @@
 #   CIRCLE_SHA1, CIRCLE_BRANCH, CIRCLE_TAG   set by CircleCI (SHA defaults to HEAD)
 #   DOCKERHUB_USERNAME, DOCKERHUB_PASS       optional, avoid the anonymous pull limit
 #                                            (given to curl on stdin, never on its command line)
-#   IMAGE_REPO_PREFIX                        default "openbas/injector-"
+#   IMAGE_REPO_PREFIXES                      default "openaev/injector- openbas/injector-"
+#                                            (every namespace the rolling image is pushed to)
 #   IMAGE_TAG                                default "rolling"
 #   ROLLING_REVISIONS_DIR                    local simulation: read the published
-#                                            commit of <injector> from this directory
-#                                            instead of the registry
+#                                            commit from <dir>/<namespace>/<injector>
+#                                            (namespace: openaev, openbas) instead of
+#                                            the registry
 #
 # Only git objects are read: the working tree is never used or modified.
 set -euo pipefail
 
 SHA="${CIRCLE_SHA1:-$(git rev-parse HEAD)}"
-IMAGE_REPO_PREFIX="${IMAGE_REPO_PREFIX:-openbas/injector-}"
+IMAGE_REPO_PREFIXES="${IMAGE_REPO_PREFIXES:-openaev/injector- openbas/injector-}"
 IMAGE_TAG="${IMAGE_TAG:-rolling}"
 REVISION_LABEL="org.opencontainers.image.revision"
 REGISTRY="https://registry-1.docker.io"
@@ -48,14 +52,30 @@ all_injectors() {
   git ls-tree -r --name-only "$SHA" | sed -n 's|^\([a-z0-9-][a-z0-9-]*\)/Dockerfile$|\1|p' | sort
 }
 
-# Commit recorded in the image published under the rolling tag, empty if none.
+# Commit recorded in the images published under the rolling tag, empty when it
+# cannot be trusted: a lookup failed, a label is missing or invalid, or the
+# namespaces disagree. One warning per cause.
 published_revision() {
-  local injector="$1"
-  if [ -n "${ROLLING_REVISIONS_DIR:-}" ]; then
-    cat "${ROLLING_REVISIONS_DIR}/${injector}" 2>/dev/null || true
-    return 0
-  fi
-  registry_revision "${IMAGE_REPO_PREFIX}${injector}" || true
+  local injector="$1" prefix repo revision first="" first_repo=""
+  for prefix in $IMAGE_REPO_PREFIXES; do
+    repo="${prefix}${injector}"
+    if [ -n "${ROLLING_REVISIONS_DIR:-}" ]; then
+      revision=$(cat "${ROLLING_REVISIONS_DIR}/${prefix%%/*}/${injector}" 2>/dev/null) || revision=""
+    else
+      revision=$(registry_revision "$repo") || return 0 # warning already logged
+    fi
+    if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+      log "warning: ${repo}:${IMAGE_TAG}: no valid commit label"
+      return 0
+    fi
+    if [ -n "$first" ] && [ "$revision" != "$first" ]; then
+      log "warning: ${first_repo} (${first:0:8}) and ${repo} (${revision:0:8}) published different commits"
+      return 0
+    fi
+    first="$revision"
+    first_repo="$repo"
+  done
+  echo "$first"
 }
 
 # Token request. The credentials go to curl on stdin (--config -), so they never
@@ -143,8 +163,8 @@ main() {
 
   for injector in $injectors; do
     revision=$(published_revision "$injector")
-    if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
-      log "${injector}: build (no commit recorded in the published image)"
+    if [ -z "$revision" ]; then
+      log "${injector}: build (no single trusted commit in the published images)"
       echo "$injector"
       continue
     fi
