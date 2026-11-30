@@ -357,14 +357,6 @@ class ExternalContractsManager:
             return None
         return content if isinstance(content, dict) else None
 
-    @classmethod
-    def _stored_fingerprint(cls, contract: Dict[str, Any]) -> Optional[str]:
-        """The fingerprint the platform holds for a contract, None when there is
-        none (contract sent before fingerprints existed) or the content cannot be
-        read: both mean "send it again"."""
-        content = cls._stored_content(contract)
-        return content.get(CONTRACT_FINGERPRINT_KEY) if content else None
-
     @staticmethod
     def refresh_period_days(external_id: str) -> int:
         """Days after which a contract is sent again: 7 to 13, stable for a given
