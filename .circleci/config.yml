@@ -1,5 +1,11 @@
 version: 2.1
 
+parameters:
+  force_full_rebuild:
+    description: "Build and publish every injector, whatever changed. Use it for a manual or scheduled full rebuild."
+    type: boolean
+    default: false
+
 orbs:
   slack: circleci/slack@5.2.3
   kubernetes: circleci/kubernetes@1.3.1
@@ -94,12 +100,22 @@ jobs:
       - checkout
       - run:
           name: List the injectors to build and publish
-          # Version tag or branch other than main: every injector. Main: the
-          # injectors that changed since the commit recorded in their published
-          # rolling image. Both build and publish read this one list.
+          # Version tag, branch other than main or force_full_rebuild: every
+          # injector. Main: the injectors that changed since the commit recorded in
+          # their published rolling image. Build and publish both read this one
+          # list. A failure of the detection never blocks the pipeline: it builds
+          # every injector.
+          environment:
+            FORCE_FULL_REBUILD: << pipeline.parameters.force_full_rebuild >>
           command: |
             mkdir -p build-plan
-            bash .circleci/scripts/changed-injectors.sh > build-plan/injectors.txt
+            if bash .circleci/scripts/changed-injectors.sh > build-plan/injectors.tmp; then
+              mv build-plan/injectors.tmp build-plan/injectors.txt
+            else
+              echo "detection failed: building every injector"
+              bash .circleci/scripts/changed-injectors.sh --all > build-plan/injectors.txt
+            fi
+            rm -f build-plan/injectors.tmp
             echo "Injectors to build and publish:"
             cat build-plan/injectors.txt
       - persist_to_workspace:
