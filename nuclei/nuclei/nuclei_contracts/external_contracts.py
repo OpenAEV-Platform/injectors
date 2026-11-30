@@ -1,10 +1,13 @@
 import hashlib
 import json
+import re
 import sched
 import subprocess
 import time
+import traceback
 import uuid
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from multiprocessing import Process
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,9 +47,31 @@ TEMPLATE_VARIABLE_FIELD_PREFIX = "var_"
 # an unchanged contract from a changed one without any memory of its own.
 CONTRACT_FINGERPRINT_KEY = "contract_fingerprint"
 
-# Bump it to force one update of every contract, for instance when the platform
-# changes how it stores what the injector sends (the payload hash cannot see that).
+# Part of the hash. Bump it to force one update of every contract at the next
+# upgrade: it covers the shape of the payload (also moved by the hash itself) and
+# the changes on the platform side that the hash cannot see, for instance how the
+# platform stores or reads what the injector sends.
 CONTRACT_FINGERPRINT_VERSION = "1"
+
+# Day (ISO, UTC) on which the fingerprint was stamped. Not part of the hash. The
+# fingerprint proves what was sent, not what the platform holds (a manual edit, a
+# migration of the content or a vulnerability missing at that time leave a stale
+# stamp), so a contract is sent again once its stamp is older than a maximum age.
+CONTRACT_STAMP_KEY = "contract_fingerprint_at"
+
+# Each contract is sent again every 7 to 13 days: 7 days plus a share of 0 to 6
+# days that is stable for a contract (derived from its external id), so the
+# stamps written on the day of a rollout do not all expire on the same day.
+CONTRACT_REFRESH_BASE_DAYS = 7
+CONTRACT_REFRESH_SPREAD_DAYS = 7
+
+# What the platform puts in its messages and that differs from one contract to
+# the next: removed so that the same refusal on many contracts is one reason.
+_EXTERNAL_ID_IN_MESSAGE = re.compile(r"external-injector-contract_[\w.\-]+")
+_UUID_IN_MESSAGE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+_HEX_ID_IN_MESSAGE = re.compile(r"\b[0-9a-fA-F]{40}\b")
 
 # Payload keys that name the contract or the injector instead of describing the
 # contract: they are the same for a given template, or differ between a create and
@@ -142,61 +167,83 @@ class ExternalContractsManager:
         self._update_templates()
         cve_templates_metadata = self.fetch_nuclei_cve_templates_list()
         # keyed by external id: one lookup per template instead of a scan of the list
-        current_contracts = {
-            contract["injector_contract_external_id"]: contract
-            for contract in self.fetch_all_current_contracts()
-        }
+        current_contracts: Dict[str, Dict[str, Any]] = {}
+        # a second contract with the same external id has no template of its own:
+        # it is a leftover, deleted like a contract whose template is gone
+        duplicates: List[Dict[str, Any]] = []
+        for contract in self.fetch_all_current_contracts():
+            external_id = contract["injector_contract_external_id"]
+            if external_id in current_contracts:
+                duplicates.append(contract)
+            else:
+                current_contracts[external_id] = contract
 
-        created = updated = unchanged = 0
-        # (action, reason) -> external ids the platform refused, logged once per run
+        created = updated = unchanged = deleted = 0
+        # (action, reason) -> external ids that failed, logged once per run
         refused: Dict[Tuple[str, str], List[str]] = {}
 
         for template in cve_templates_metadata:
             external_id = self.theoretical_external_id(template)
             contract = current_contracts.pop(external_id, None)
-            if contract is None:
+            creating = contract is None
+            try:
+                payload, fingerprint = self._contract_payload(
+                    str(uuid.uuid4()) if creating else contract["injector_contract_id"],
+                    template,
+                    create=creating,
+                )
+            except Exception as e:
+                self._record_failure(refused, "prepare", external_id, e)
+                continue
+
+            if creating:
                 try:
                     self._logger.info(
                         "Creating external contract: {}".format(external_id)
                     )
-                    self._api_client.injector_contract.create(
-                        self.make_contract_create(str(uuid.uuid4()), template)
-                    )
+                    self._api_client.injector_contract.create(payload)
                     created += 1
                 except Exception as e:
-                    self._record_refusal(refused, "create", external_id, e)
+                    self._record_failure(refused, "create", external_id, e)
                 continue
 
+            if self._is_up_to_date(contract, fingerprint):
+                # what the platform holds was sent by this very code for this very
+                # template, not long ago: sending it again would only make the
+                # platform rewrite the contract and re-index everything that uses it
+                unchanged += 1
+                continue
             try:
-                payload, fingerprint = self._contract_payload(
-                    contract["injector_contract_id"], template, create=False
-                )
-                if self._stored_fingerprint(contract) == fingerprint:
-                    # what the platform holds was sent by this very code for this
-                    # very template: sending it again would only make the platform
-                    # rewrite the contract and re-index everything that uses it
-                    unchanged += 1
-                    continue
                 self._logger.info("Updating external contract: {}".format(external_id))
                 self._api_client.injector_contract.update(external_id, payload)
                 updated += 1
             except Exception as e:
-                self._record_refusal(refused, "update", external_id, e)
+                self._record_failure(refused, "update", external_id, e)
 
         # whatever is left has no template any more
-        deleted = 0
-        for external_id in current_contracts:
+        leftovers = [(external_id, external_id) for external_id in current_contracts]
+        # a duplicate shares its external id with the contract kept: name it by
+        # its own platform id, so that the contract kept is not the one deleted
+        leftovers += [
+            (
+                contract["injector_contract_external_id"],
+                contract.get("injector_contract_id")
+                or contract["injector_contract_external_id"],
+            )
+            for contract in duplicates
+        ]
+        for external_id, delete_key in leftovers:
             try:
                 self._logger.info("Deleting external contract: {}".format(external_id))
-                self._api_client.injector_contract.delete(external_id)
+                self._api_client.injector_contract.delete(delete_key)
                 deleted += 1
             except Exception as e:
-                self._record_refusal(refused, "delete", external_id, e)
+                self._record_failure(refused, "delete", external_id, e)
 
         self._log_refusals(refused)
         self._logger.info(
             "Done maintaining external contracts in the background: "
-            "{} created, {} updated, {} unchanged, {} deleted, {} refused.".format(
+            "{} created, {} updated, {} unchanged, {} deleted, {} failed.".format(
                 created,
                 updated,
                 unchanged,
@@ -205,27 +252,44 @@ class ExternalContractsManager:
             )
         )
 
-    @staticmethod
-    def _record_refusal(refused, action, external_id, error):
-        # the platform names what it could not find in the first line of its
-        # message (for instance "Missing attack patterns: T1595.002")
+    def _record_failure(self, refused, action, external_id, error):
+        """Keep the contract under the reason of its failure, once the parts that
+        differ from one contract to the next are taken out of the platform message
+        (the platform names what it could not find in the first line, for instance
+        "Missing attack patterns: T1595.002")."""
         lines = str(error).strip().splitlines()
-        reason = lines[0][:300] if lines else type(error).__name__
-        refused.setdefault((action, reason), []).append(external_id)
+        reason = lines[0] if lines else type(error).__name__
+        reason = _EXTERNAL_ID_IN_MESSAGE.sub("<external id>", reason)
+        reason = _UUID_IN_MESSAGE.sub("<id>", reason)
+        reason = _HEX_ID_IN_MESSAGE.sub("<id>", reason)
+        refused.setdefault((action, reason[:300]), []).append(external_id)
+        # the one line per reason below does not carry the detail of each contract
+        self._logger.debug(
+            "Failed to {} external contract {}: {!r}\n{}".format(
+                action,
+                external_id,
+                error,
+                "".join(
+                    traceback.format_exception(type(error), error, error.__traceback__)
+                ),
+            )
+        )
 
     def _log_refusals(self, refused):
         """One line per distinct reason, whatever the number of contracts it hit:
         the same missing reference on every template is one problem to fix, not
         one error per template."""
         for (action, reason), external_ids in refused.items():
+            if action == "prepare":
+                # raised here, before anything was sent
+                message = "Could not build {} external contract(s) to send: {}"
+                args = (len(external_ids), reason)
+            else:
+                message = "The platform refused to {} {} external contract(s): {}"
+                args = (action, len(external_ids), reason)
             self._logger.error(
-                "The platform refused to {} {} external contract(s): {} "
-                "(first: {}, last: {})".format(
-                    action,
-                    len(external_ids),
-                    reason,
-                    external_ids[0],
-                    external_ids[-1],
+                (message + " (first: {}, last: {})").format(
+                    *args, external_ids[0], external_ids[-1]
                 )
             )
 
@@ -249,6 +313,8 @@ class ExternalContractsManager:
         content = json.loads(payload["contract_content"])
         fingerprint = self._fingerprint(payload, content)
         content[CONTRACT_FINGERPRINT_KEY] = fingerprint
+        # next to the fingerprint, outside of it: a new day is not a new contract
+        content[CONTRACT_STAMP_KEY] = self._today().isoformat()
         payload["contract_content"] = json.dumps(content)
         return payload, fingerprint
 
@@ -275,10 +341,13 @@ class ExternalContractsManager:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _stored_fingerprint(contract: Dict[str, Any]) -> Optional[str]:
-        """The fingerprint the platform holds for a contract, None when there is
-        none (contract sent before fingerprints existed) or the content cannot be
-        read: both mean "send it again"."""
+    def _today() -> date:
+        return datetime.now(timezone.utc).date()
+
+    @staticmethod
+    def _stored_content(contract: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The content the platform holds for a contract, None when the search did
+        not return it or it cannot be read."""
         raw_content = contract.get("injector_contract_content")
         if not isinstance(raw_content, str):
             return None
@@ -286,9 +355,36 @@ class ExternalContractsManager:
             content = json.loads(raw_content)
         except ValueError:
             return None
-        if not isinstance(content, dict):
-            return None
-        return content.get(CONTRACT_FINGERPRINT_KEY)
+        return content if isinstance(content, dict) else None
+
+    @classmethod
+    def _stored_fingerprint(cls, contract: Dict[str, Any]) -> Optional[str]:
+        """The fingerprint the platform holds for a contract, None when there is
+        none (contract sent before fingerprints existed) or the content cannot be
+        read: both mean "send it again"."""
+        content = cls._stored_content(contract)
+        return content.get(CONTRACT_FINGERPRINT_KEY) if content else None
+
+    @staticmethod
+    def refresh_period_days(external_id: str) -> int:
+        """Days after which a contract is sent again: 7 to 13, stable for a given
+        external id (a hash, not hash(): that one changes with each process)."""
+        share = int(hashlib.sha256(external_id.encode("utf-8")).hexdigest(), 16)
+        return CONTRACT_REFRESH_BASE_DAYS + share % CONTRACT_REFRESH_SPREAD_DAYS
+
+    def _is_up_to_date(self, contract: Dict[str, Any], fingerprint: str) -> bool:
+        """The platform holds what this code would send, and was sent it recently
+        enough. A missing, unreadable or future stamp means send it again."""
+        content = self._stored_content(contract)
+        if not content or content.get(CONTRACT_FINGERPRINT_KEY) != fingerprint:
+            return False
+        try:
+            stamped_on = date.fromisoformat(content[CONTRACT_STAMP_KEY])
+        except (KeyError, TypeError, ValueError):
+            return False
+        age = (self._today() - stamped_on).days
+        period = self.refresh_period_days(contract["injector_contract_external_id"])
+        return 0 <= age < period
 
     def _analyze(self, template) -> Optional[TemplateAnalysis]:
         try:
