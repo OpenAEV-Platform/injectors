@@ -21,13 +21,10 @@ pytest = "^9.1.1"
 polyfactory = "^2.22.2"
 
 [build-system]
-requires = ["setuptools", "wheel"]
-build-backend = "setuptools.build_meta"
-
-[tool.setuptools]
-include-package-data = true
-
-[tool.setuptools.packages.find]
+requires = [
+  "poetry-core",
+]
+build-backend = "poetry.core.masonry.api"
 
 [tool.isort]
 profile = "black"
