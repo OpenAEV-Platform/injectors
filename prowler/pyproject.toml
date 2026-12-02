@@ -15,7 +15,6 @@ injector_common = { path = "../injector_common", develop = true }
 pydantic = "^2.13.3"
 pydantic-settings = "^2.15.0"
 PyYAML = "^6.0.2"
-requests = "^2.33.0"
 rich = "14.2.0"
 
 [tool.poetry.group.dev.dependencies]
@@ -28,7 +27,6 @@ pip-audit = "^2.9.0"
 pre-commit = "^4.6.0"
 ruff = "^0.14.13"
 types-PyYAML = "^6.0.12"
-types-requests = "^2.32"
 
 [tool.poetry.group.test.dependencies]
 coverage = "^7.13.5"

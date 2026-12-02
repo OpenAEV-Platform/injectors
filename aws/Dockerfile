@@ -18,7 +18,7 @@ RUN python3 -m pip install --no-cache-dir poetry==2.3.2 \
 ARG installdir=/opt/injector
 ADD . ${installdir}
 WORKDIR ${installdir}
-RUN poetry install && \
+RUN poetry install --only main && \
     python3 -m pip install --no-cache-dir -U pip certifi
 
 FROM python:3.14-alpine AS runner

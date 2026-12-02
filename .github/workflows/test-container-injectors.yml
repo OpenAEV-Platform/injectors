@@ -70,6 +70,7 @@ jobs:
           image: localpytest-${{ matrix.injector }}:latest
           options: -v ${{ github.workspace }}:/tmp/github_workspace/
           run: |
+            set -e
             cd /tmp/github_workspace/${{ matrix.injector }}
             echo "> install and configure poetry"
             python -m pip install poetry
