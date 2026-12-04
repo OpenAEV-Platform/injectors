@@ -1,6 +1,5 @@
 from pydantic import Field
 from pyoaev.configuration import ConfigLoaderOAEV, Configuration, SettingsLoader
-
 from tls_pqc.configuration.injector_config_override import InjectorConfigOverride
 from tls_pqc.configuration.tls_pqc_configs import ConfigLoaderTlsPqc
 from tls_pqc.contracts.tls_pqc_constants import TYPE

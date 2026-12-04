@@ -1,10 +1,8 @@
 import unittest
 
-from cryptography.hazmat.primitives.asymmetric import ec
-
-from tests.certs import chain, ec_key, rsa_key
-
 import tls_pqc.helpers.certificate_analyzer as module
+from cryptography.hazmat.primitives.asymmetric import ec
+from tests.certs import chain, ec_key, rsa_key
 
 
 class TestCertificateAnalyzer(unittest.TestCase):

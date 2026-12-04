@@ -1,10 +1,8 @@
 import unittest
 
-from cryptography.hazmat.primitives.asymmetric import ec
-
-from tests.certs import chain, ec_key, rsa_key
-
 import tls_pqc.helpers.tls_probe as module
+from cryptography.hazmat.primitives.asymmetric import ec
+from tests.certs import chain, ec_key, rsa_key
 from tls_pqc.helpers.openssl_runner import HandshakeResult, s_client_args
 
 # s_client 3.5 output of a TLS 1.3 session that negotiated the hybrid group.
