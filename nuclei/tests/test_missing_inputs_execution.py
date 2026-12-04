@@ -1,8 +1,9 @@
 import os
 import tempfile
 import unittest
-from test.helpers.test_template_analysis import AUTHENTICATED_TEMPLATE
 from unittest.mock import MagicMock, patch
+
+from tests.helpers.test_template_analysis import AUTHENTICATED_TEMPLATE
 
 import nuclei.openaev_nuclei as module
 

@@ -2,13 +2,14 @@ import json
 import os
 import tempfile
 import unittest
-from test.helpers.test_template_analysis import (
+from unittest.mock import MagicMock
+
+from tests.helpers.test_template_analysis import (
     AUTHENTICATED_TEMPLATE,
     INTRUSIVE_TEMPLATE,
     OPERATOR_VARIABLE_TEMPLATE,
     READ_ONLY_TEMPLATE,
 )
-from unittest.mock import MagicMock
 
 from nuclei.nuclei_contracts.external_contracts import ExternalContractsManager
 
