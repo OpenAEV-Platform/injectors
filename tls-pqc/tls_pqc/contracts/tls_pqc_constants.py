@@ -1,0 +1,22 @@
+# -- CONTRACT --
+TYPE = "openaev_tls_pqc"
+TLS_PQC_CHECK_CONTRACT = "8f3c2a71-5d4e-4b9a-a6c1-3e7f90d2b154"
+
+# -- INJECT FIELDS --
+PORTS_KEY = "ports"
+DEFAULT_PORTS = "443"
+PROBE_TIMEOUT_KEY = "probe_timeout_seconds"
+
+# -- OUTPUT FIELDS --
+FINDINGS_FIELD = "findings"
+PQC_READY_FIELD = "pqc_ready_endpoints"
+ACTION_OUTPUT_FIELD = "action_output"
+OUTPUT_LABELS = ["tls", "pqc"]
+
+# -- CRYPTOGRAPHY --
+# Hybrid post-quantum key exchange (ML-KEM-768 with X25519), the group browsers
+# and TLS libraries offer first since 2025.
+HYBRID_GROUP = "X25519MLKEM768"
+# What the main handshake offers, hybrid first, then the classical groups a
+# server may fall back to.
+CLIENT_GROUPS = "X25519MLKEM768:X25519:secp256r1:secp384r1"

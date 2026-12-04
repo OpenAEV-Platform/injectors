@@ -1,0 +1,146 @@
+# OpenAEV TLS and Post-Quantum Readiness Injector
+
+The TLS and post-quantum readiness injector lets OpenAEV check what your TLS endpoints actually negotiate, as a step
+of a scenario. For every target host and port it connects as a plain TLS client (handshakes only, no exploit traffic)
+and reports:
+
+- the TLS versions the server accepts (1.0, 1.1, 1.2, 1.3);
+- whether it negotiates the hybrid post-quantum key exchange `X25519MLKEM768` (ML-KEM-768 with X25519) when the client
+  offers it first, and the negotiated version, cipher and group;
+- the certificate chain it sends, with each certificate's signature algorithm, public key algorithm and size, CA flag
+  and expiry;
+- a flag on every CA certificate of the chain that uses an ECDSA P-256 key (Chrome stops trusting P-256 CA keys from
+  15 March 2027);
+- a flag on every classical key below the transition sizes (RSA under 3072 bits, EC under P-384).
+
+The findings are worded the same way on every run, so replaying the inject after a change proves what moved.
+
+## Table of Contents
+
+- [Why](#why)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Configuration variables](#configuration-variables)
+- [Deployment](#deployment)
+- [Inject contract](#inject-contract)
+- [Outputs](#outputs)
+- [What "post-quantum ready" means here](#what-post-quantum-ready-means-here)
+- [Limits](#limits)
+
+## Why
+
+Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists ("harvest now,
+decrypt later"). The NSA advisory "Immediate Actions to Push Toward Post-Quantum" (2 December 2026) asks to move to
+TLS 1.3 with a hybrid post-quantum key exchange, to modernise trust anchors (RSA-3072 or P-384 roots) and to plan the
+certificate migration. An inventory says what is deployed; this injector validates what each endpoint negotiates, and
+the same inject is the retest after the fix.
+
+## How it works
+
+The injector receives its jobs from the OpenAEV platform through RabbitMQ, like every injector. For each endpoint it
+runs `openssl s_client` (OpenSSL 3.5 or later, bundled in the image):
+
+1. one handshake offering TLS 1.2 and 1.3 with the groups `X25519MLKEM768:X25519:secp256r1:secp384r1` (hybrid first)
+   and `-showcerts`: the negotiated version, cipher and group, and the chain;
+2. one handshake pinned to each version (`-tls1`, `-tls1_1`, `-tls1_2`, `-tls1_3`): the versions accepted. TLS 1.0 and
+   1.1 are offered at security level 0, otherwise OpenSSL 3 would not offer them at all.
+
+A hostname target is probed with SNI; an IP address without. No application data is sent.
+
+## Requirements
+
+- OpenAEV Platform >= 1.19.0, reachable from the injector (along with its RabbitMQ broker)
+- For a manual (non-Docker) deployment:
+  - Python >= 3.14 and [Poetry](https://python-poetry.org/) >= 2.1
+  - OpenSSL >= 3.5 on the `PATH` (`openssl list -kem-algorithms` lists `MLKEM768`); an older OpenSSL never negotiates
+    the hybrid group, so every endpoint would be reported without it
+
+## Configuration variables
+
+Copy `.env.sample` (Docker) or `config.yml.sample` (manual) and fill in the values flagged `ChangeMe`.
+
+| Parameter                 | config.yml                              | Docker environment variable              | Default                          | Mandatory | Description                                                                                           |
+|---------------------------|-----------------------------------------|------------------------------------------|----------------------------------|-----------|-------------------------------------------------------------------------------------------------------|
+| OpenAEV URL               | `openaev.url`                           | `OPENAEV_URL`                            | /                                | Yes       | The URL of the OpenAEV platform, reachable from the injector.                                         |
+| OpenAEV Token             | `openaev.token`                         | `OPENAEV_TOKEN`                          | /                                | Yes       | The administrator token of the OpenAEV platform.                                                      |
+| OpenAEV Tenant ID         | `openaev.tenant_id`                     | `OPENAEV_TENANT_ID`                      | /                                | No        | Tenant identifier for multi-tenant deployments (a UUID).                                              |
+| Injector ID               | `injector.id`                           | `INJECTOR_ID`                            | /                                | Yes       | A unique UUIDv4 for this injector instance.                                                           |
+| Injector name             | `injector.name`                         | `INJECTOR_NAME`                          | TLS and post-quantum readiness   | No        | Name of the injector.                                                                                 |
+| Log level                 | `injector.log_level`                    | `INJECTOR_LOG_LEVEL`                     | error                            | No        | `debug`, `info`, `warn` or `error`.                                                                   |
+| Handshake timeout         | `tls_pqc.default_probe_timeout_seconds` | `TLS_PQC_DEFAULT_PROBE_TIMEOUT_SECONDS`  | 10                               | No        | Timeout of one handshake when the inject leaves it empty. Each endpoint costs up to five handshakes.   |
+| Scan time limit           | `tls_pqc.scan_timeout`                  | `TLS_PQC_SCAN_TIMEOUT`                   | platform threshold - 60 s        | No        | Ceiling of a whole run. Endpoints not reached are reported not checked and the inject ends WARNING.   |
+
+## Deployment
+
+### Docker
+
+```shell
+cp .env.sample .env   # fill in the ChangeMe values
+docker compose up -d
+```
+
+### Manual
+
+```shell
+cp config.yml.sample config.yml   # fill in the ChangeMe values
+poetry install
+poetry run python -m tls_pqc.openaev_tls_pqc
+```
+
+## Inject contract
+
+**TLS and post-quantum readiness check** (MITRE ATT&CK T1595, Active Scanning).
+
+| Field                         | Description                                                                                       |
+|-------------------------------|---------------------------------------------------------------------------------------------------|
+| Type of targets               | Assets, asset groups or manual targets.                                                           |
+| Targeted assets property      | Which asset property gives the address (automatic, hostname, seen IP, local IP).                  |
+| Manual targets                | Comma-separated `host`, `host:port` or `https://host[:port]` (the scheme and path are dropped); a target with a port keeps its own port. |
+| TLS ports to check            | Comma-separated ports, default `443`.                                                             |
+| Timeout per handshake         | Seconds; empty takes the deployment default.                                                      |
+| Expectations                  | "Post-quantum ready", a manual expectation validated from the findings.                           |
+
+## Outputs
+
+| Output                 | Type          | Finding | Content                                                                                       |
+|------------------------|---------------|---------|-----------------------------------------------------------------------------------------------|
+| `findings`             | vulnerability | yes     | One entry per problem: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: legacy protocol TLSv1.0 accepted`), `status` (its kind) and `details` (negotiated version and group, accepted versions). |
+| `pqc_ready_endpoints`  | text          | no      | The endpoints that passed every check.                                                        |
+| `action_output`        | action output | no      | The full JSON report: per endpoint, versions, group, cipher, chain and findings, and `by_asset`, the inventory per asset. |
+
+Each finding is attached to its target asset: OpenAEV reads `asset_id` and creates one finding per asset (a manual
+target has no asset and gives a finding without one). The finding value is `<line> [<kind>]`; OpenAEV leaves the
+bracketed kind out of the finding identity, so a replay matches the same finding.
+
+A post-quantum ready endpoint is not a problem, so it is never a finding (OpenAEV findings carry no passed state). The
+per-asset inventory, ready and not ready alike, is the `by_asset` object of `action_output`, keyed by asset id (`""`
+for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_checked": [...]}}`.
+
+Kinds (`status`): `no hybrid key exchange`, `legacy protocol`, `no TLS 1.3`, `CA on P-256`,
+`key below transition floor`, `handshake failed`, `not checked`.
+
+Finding lines, per endpoint:
+
+- `hybrid post-quantum key exchange X25519MLKEM768 not negotiated (group <group>): traffic is exposed to harvest now, decrypt later`
+- `legacy protocol TLSv1.0 accepted` / `legacy protocol TLSv1.1 accepted`
+- `TLS 1.3 not supported`
+- `CA certificate '<subject>' uses an ECDSA P-256 key, distrusted by Chrome from 15 March 2027`
+- `certificate '<subject>' key <algorithm> <bits> bits is below the <floor> transition floor`
+- `TLS handshake failed (<reason>)`
+- `not checked (scan time limit reached)`
+
+The inject ends `EXECUTED` when every endpoint answered, `WARNING` when some did not (or the time limit was reached,
+or assets had no target value), `ERROR` when none answered.
+
+## What "post-quantum ready" means here
+
+An endpoint is reported ready when it negotiates `X25519MLKEM768`, accepts neither TLS 1.0 nor 1.1, and sends no CA
+certificate on an ECDSA P-256 key. Certificates themselves stay classical everywhere today (ML-DSA certificates are not
+issued by public CAs yet): the key size lines show which ones fall below the interim floor.
+
+## Limits
+
+- The chain is the one the server sends; the root is usually not sent, so a root's key is reported only when the
+  server includes it.
+- A server that answers TLS 1.3 only to some groups is reported by what it negotiates with the offer above.
+- STARTTLS protocols (SMTP, IMAP, LDAP) are not handled: point the inject at the implicit-TLS ports.

@@ -1,0 +1,16 @@
+openaev:
+  url: 'http://localhost:3001'
+  token: 'ChangeMe'
+  # only required for multi-tenancy (Enterprise Edition), keep commented otherwise
+  # tenant_id: 'ChangeMe'
+
+injector:
+  id: 'ChangeMe'
+  name: 'TLS and post-quantum readiness'
+  log_level: 'error'
+
+tls_pqc:
+  # applied when an inject leaves the handshake timeout empty
+  default_probe_timeout_seconds: 10
+  # whole-run time limit in seconds; unset = platform inject execution threshold - 60 s
+  # scan_timeout: 540
