@@ -164,6 +164,19 @@ class DnsEnumContracts:
                         SecurityPlatformType.XDR,
                     ],
                 ),
+                Expectation(
+                    expectation_type=ExpectationType.logging,
+                    expectation_name="Logging",
+                    expectation_description="",
+                    expectation_score=100,
+                    expectation_expectation_group=False,
+                    expectation_is_predefined=True,
+                    expectation_expected_security_platform_types=[
+                        SecurityPlatformType.NDR,
+                        SecurityPlatformType.SIEM,
+                        SecurityPlatformType.XDR,
+                    ],
+                ),
             ],
         )
         return (
