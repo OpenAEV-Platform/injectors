@@ -26,7 +26,9 @@ class TestRunChecks(unittest.TestCase):
 
         def probe(host, port, server_name, asset_id, timeout):
             calls.append((host, port, server_name, asset_id, timeout))
-            return report(host, ready=host == "ready.test")
+            r = report(host, ready=host == "ready.test")
+            r.asset_id = asset_id
+            return r
 
         result = module.run_checks(
             [Endpoint("ready.test", 443), Endpoint("192.0.2.1", 443, "asset-1")],
@@ -47,9 +49,25 @@ class TestRunChecks(unittest.TestCase):
         outputs = result["outputs"]
         self.assertEqual(outputs["pqc_ready_endpoints"], ["ready.test:443"])
         self.assertEqual(len(outputs["findings"]), 1)
-        self.assertIn("not negotiated", outputs["findings"][0])
+        finding = outputs["findings"][0]
+        self.assertEqual(finding["asset_id"], "asset-1")
+        self.assertEqual(finding["host"], "192.0.2.1")
+        self.assertEqual(finding["status"], "no hybrid key exchange")
+        self.assertIn("not negotiated", finding["name"])
+        self.assertIn("group X25519", finding["details"])
         full = json.loads(outputs["action_output"])
         self.assertEqual(len(full["endpoints"]), 2)
+        self.assertEqual(
+            full["by_asset"],
+            {
+                "": {"ready": ["ready.test:443"], "not_ready": [], "not_checked": []},
+                "asset-1": {
+                    "ready": [],
+                    "not_ready": ["192.0.2.1:443"],
+                    "not_checked": [],
+                },
+            },
+        )
         self.assertEqual(
             result["message"],
             "TLS and post-quantum readiness: 2 endpoint(s) checked, "
@@ -67,9 +85,31 @@ class TestRunChecks(unittest.TestCase):
         )
         self.assertEqual(result["status"], module.WARNING)
         self.assertIn(
-            "b.test:443: not checked (scan time limit reached)",
+            {
+                "asset_id": None,
+                "host": "b.test",
+                "name": "b.test:443: not checked (scan time limit reached)",
+                "status": "not checked",
+                "details": "",
+            },
             result["outputs"]["findings"],
         )
+
+    def test_ready_endpoint_is_no_finding_but_stays_on_its_asset(self):
+        ready = report("192.0.2.9", ready=True)
+        ready.asset_id = "asset-9"
+        result = module.build_result([ready], [])
+        outputs = result["outputs"]
+        self.assertEqual(outputs["findings"], [])
+        self.assertEqual(outputs["pqc_ready_endpoints"], ["192.0.2.9:443"])
+        full = json.loads(outputs["action_output"])
+        self.assertEqual(full["by_asset"]["asset-9"]["ready"], ["192.0.2.9:443"])
+
+    def test_findings_output_is_a_vulnerability(self):
+        outputs = TlsPqcContracts.build_outputs()
+        findings = [o for o in outputs if o.field == "findings"][0]
+        self.assertEqual(findings.type, "vulnerability")
+        self.assertTrue(findings.isFindingCompatible)
 
     def test_nothing_reachable_is_an_error(self):
         result = module.build_result([EndpointReport("x.test", 443)], [])

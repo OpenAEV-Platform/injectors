@@ -15,7 +15,7 @@ No application data is ever sent.
 
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from tls_pqc.contracts.tls_pqc_constants import CLIENT_GROUPS, HYBRID_GROUP
 from tls_pqc.helpers.certificate_analyzer import (
@@ -46,6 +46,17 @@ _CIPHER = re.compile(r"^\s*Cipher\s*:\s*(\S+)", re.MULTILINE)
 _GROUP = re.compile(r"^\s*Negotiated TLS1\.3 group:\s*(\S+)", re.MULTILINE)
 _TEMP_KEY = re.compile(r"^Server Temp Key:\s*([^,\n]+)", re.MULTILINE)
 _NO_CIPHER = "(NONE)"
+
+# The kind of each finding, carried as the status of its vulnerability output
+# (OpenAEV shows it in brackets and keeps it out of the finding identity).
+KIND_HANDSHAKE_FAILED = "handshake failed"
+KIND_HYBRID_MISSING = "no hybrid key exchange"
+KIND_LEGACY_PROTOCOL = "legacy protocol"
+KIND_TLS13_MISSING = "no TLS 1.3"
+KIND_CA_ON_P256 = "CA on P-256"
+KIND_KEY_BELOW_FLOOR = "key below transition floor"
+KIND_NOT_CHECKED = "not checked"
+KIND_READY = "post-quantum ready"
 
 
 @dataclass
@@ -91,40 +102,71 @@ class EndpointReport:
     def findings(self) -> List[str]:
         """One line per finding, worded the same way on every run so a retest
         compares line for line. An endpoint that passes gets one 'ready' line."""
+        return [line for _, line in self.classified_findings()]
+
+    def problems(self) -> List[Tuple[str, str]]:
+        """The findings that are problems, as (kind, line): every finding but the
+        'post-quantum ready' line."""
+        return [(k, line) for k, line in self.classified_findings() if k != KIND_READY]
+
+    def classified_findings(self) -> List[Tuple[str, str]]:
+        """Every finding as (kind, line), the ready line included."""
         subject = self.endpoint
         if not self.reachable:
-            return [f"{subject}: TLS handshake failed ({self.error or 'no answer'})"]
-        lines = []
+            return [
+                (
+                    KIND_HANDSHAKE_FAILED,
+                    f"{subject}: TLS handshake failed ({self.error or 'no answer'})",
+                )
+            ]
+        lines: List[Tuple[str, str]] = []
         if not self.hybrid_pqc:
             group = self.negotiated_group or "unknown"
             lines.append(
-                f"{subject}: hybrid post-quantum key exchange {HYBRID_GROUP} not "
-                f"negotiated (group {group}): traffic is exposed to harvest now, "
-                "decrypt later"
+                (
+                    KIND_HYBRID_MISSING,
+                    f"{subject}: hybrid post-quantum key exchange {HYBRID_GROUP} not "
+                    f"negotiated (group {group}): traffic is exposed to harvest now, "
+                    "decrypt later",
+                )
             )
         for version in LEGACY_VERSIONS:
             if version in self.accepted_versions:
-                lines.append(f"{subject}: legacy protocol {version} accepted")
+                lines.append(
+                    (
+                        KIND_LEGACY_PROTOCOL,
+                        f"{subject}: legacy protocol {version} accepted",
+                    )
+                )
         if "TLSv1.3" not in self.accepted_versions:
-            lines.append(f"{subject}: TLS 1.3 not supported")
+            lines.append((KIND_TLS13_MISSING, f"{subject}: TLS 1.3 not supported"))
         for cert in self.ca_on_p256:
             lines.append(
-                f"{subject}: CA certificate '{cert.label()}' uses an ECDSA P-256 "
-                f"key, distrusted by Chrome from {CHROME_P256_DISTRUST_DATE}"
+                (
+                    KIND_CA_ON_P256,
+                    f"{subject}: CA certificate '{cert.label()}' uses an ECDSA P-256 "
+                    f"key, distrusted by Chrome from {CHROME_P256_DISTRUST_DATE}",
+                )
             )
         for cert in self.below_transition_size:
             floor = (
                 f"RSA {RSA_MIN_BITS}" if cert.public_key_algorithm != "EC" else "P-384"
             )
             lines.append(
-                f"{subject}: certificate '{cert.label()}' key "
-                f"{cert.public_key_algorithm} {cert.public_key_size} bits is below "
-                f"the {floor} transition floor"
+                (
+                    KIND_KEY_BELOW_FLOOR,
+                    f"{subject}: certificate '{cert.label()}' key "
+                    f"{cert.public_key_algorithm} {cert.public_key_size} bits is below "
+                    f"the {floor} transition floor",
+                )
             )
         if self.pqc_ready and not lines:
             lines.append(
-                f"{subject}: post-quantum ready ({HYBRID_GROUP} negotiated, "
-                f"{self.negotiated_version} only, chain passes)"
+                (
+                    KIND_READY,
+                    f"{subject}: post-quantum ready ({HYBRID_GROUP} negotiated, "
+                    f"{self.negotiated_version} only, chain passes)",
+                )
             )
         return lines
 

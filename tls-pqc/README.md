@@ -95,7 +95,7 @@ poetry run python -m tls_pqc.openaev_tls_pqc
 |-------------------------------|---------------------------------------------------------------------------------------------------|
 | Type of targets               | Assets, asset groups or manual targets.                                                           |
 | Targeted assets property      | Which asset property gives the address (automatic, hostname, seen IP, local IP).                  |
-| Manual targets                | Comma-separated `host` or `host:port`; a `host:port` keeps its own port.                          |
+| Manual targets                | Comma-separated `host`, `host:port` or `https://host[:port]` (the scheme and path are dropped); a target with a port keeps its own port. |
 | TLS ports to check            | Comma-separated ports, default `443`.                                                             |
 | Timeout per handshake         | Seconds; empty takes the deployment default.                                                      |
 | Expectations                  | "Post-quantum ready", a manual expectation validated from the findings.                           |
@@ -104,9 +104,20 @@ poetry run python -m tls_pqc.openaev_tls_pqc
 
 | Output                 | Type          | Finding | Content                                                                                       |
 |------------------------|---------------|---------|-----------------------------------------------------------------------------------------------|
-| `findings`             | text          | yes     | One line per finding, e.g. `api.example.com:443: legacy protocol TLSv1.0 accepted`.            |
+| `findings`             | vulnerability | yes     | One entry per problem: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: legacy protocol TLSv1.0 accepted`), `status` (its kind) and `details` (negotiated version and group, accepted versions). |
 | `pqc_ready_endpoints`  | text          | no      | The endpoints that passed every check.                                                        |
-| `action_output`        | action output | no      | The full JSON report: per endpoint, versions, group, cipher, chain and findings.              |
+| `action_output`        | action output | no      | The full JSON report: per endpoint, versions, group, cipher, chain and findings, and `by_asset`, the inventory per asset. |
+
+Each finding is attached to its target asset: OpenAEV reads `asset_id` and creates one finding per asset (a manual
+target has no asset and gives a finding without one). The finding value is `<line> [<kind>]`; OpenAEV leaves the
+bracketed kind out of the finding identity, so a replay matches the same finding.
+
+A post-quantum ready endpoint is not a problem, so it is never a finding (OpenAEV findings carry no passed state). The
+per-asset inventory, ready and not ready alike, is the `by_asset` object of `action_output`, keyed by asset id (`""`
+for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_checked": [...]}}`.
+
+Kinds (`status`): `no hybrid key exchange`, `legacy protocol`, `no TLS 1.3`, `CA on P-256`,
+`key below transition floor`, `handshake failed`, `not checked`.
 
 Finding lines, per endpoint:
 

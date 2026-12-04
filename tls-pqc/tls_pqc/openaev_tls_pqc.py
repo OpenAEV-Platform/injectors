@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 from tls_pqc.configuration.config_loader import ConfigLoader
@@ -10,7 +10,11 @@ from tls_pqc.contracts.tls_pqc_constants import (
     PQC_READY_FIELD,
 )
 from tls_pqc.helpers.endpoints import Endpoint
-from tls_pqc.helpers.tls_probe import EndpointReport, probe_endpoint
+from tls_pqc.helpers.tls_probe import (
+    KIND_NOT_CHECKED,
+    EndpointReport,
+    probe_endpoint,
+)
 from tls_pqc.models.data import MessageData
 
 from injector_common.callbacks import call_with_retry
@@ -44,10 +48,10 @@ def run_checks(
     """Probe every endpoint in order until ``deadline`` and build the result:
     message, status and outputs (findings, ready endpoints, full report)."""
     reports: List[EndpointReport] = []
-    not_checked: List[str] = []
+    not_checked: List[Endpoint] = []
     for endpoint in endpoints:
         if clock() >= deadline:
-            not_checked.append(f"{endpoint.host}:{endpoint.port}")
+            not_checked.append(endpoint)
             continue
         reports.append(
             probe(
@@ -61,18 +65,69 @@ def run_checks(
     return build_result(reports, not_checked)
 
 
-def build_result(reports: List[EndpointReport], not_checked: List[str]) -> dict:
-    findings: List[str] = []
+def finding_entry(
+    asset_id: Optional[str], host: str, kind: str, line: str, details: str
+) -> Dict:
+    """One vulnerability output entry. OpenAEV attaches the finding to the
+    asset named by asset_id (FindingCapableOutputProcessor.toFindingLocations),
+    the unknown location when there is none (a manual target). The finding value
+    is 'name [status]'; the bracketed status is left out of its identity."""
+    return {
+        "asset_id": asset_id,
+        "host": host,
+        "name": line,
+        "status": kind,
+        "details": details,
+    }
+
+
+def endpoint_label(endpoint: Endpoint) -> str:
+    return EndpointReport(host=endpoint.host, port=endpoint.port).endpoint
+
+
+def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> dict:
+    findings: List[Dict] = []
     ready: List[str] = []
+    # The inventory per asset: every endpoint checked, ready or not. A ready
+    # endpoint is no problem, so it is never a finding: OpenAEV findings have no
+    # passed state (FindingStatus is OPEN, NOT_REPRODUCED or RESOLVED).
+    by_asset: Dict[str, Dict] = {}
+
+    def inventory(asset_id: Optional[str], endpoint: str, state: str) -> None:
+        entry = by_asset.setdefault(
+            asset_id or "", {"ready": [], "not_ready": [], "not_checked": []}
+        )
+        entry[state].append(endpoint)
+
     for report in reports:
-        lines = report.findings()
+        # A ready endpoint can still carry a problem line (a leaf key below the
+        # transition floor): it stays a finding, the endpoint stays ready.
         if report.pqc_ready:
             ready.append(report.endpoint)
+            inventory(report.asset_id, report.endpoint, "ready")
         else:
-            findings.extend(lines)
-    findings.extend(
-        f"{endpoint}: not checked (scan time limit reached)" for endpoint in not_checked
-    )
+            inventory(report.asset_id, report.endpoint, "not_ready")
+        details = (
+            f"version {report.negotiated_version or 'none'}, "
+            f"group {report.negotiated_group or 'none'}, "
+            f"accepted {', '.join(report.accepted_versions) or 'none'}"
+        )
+        for kind, line in report.problems():
+            findings.append(
+                finding_entry(report.asset_id, report.host, kind, line, details)
+            )
+    for endpoint in not_checked:
+        label = endpoint_label(endpoint)
+        inventory(endpoint.asset_id, label, "not_checked")
+        findings.append(
+            finding_entry(
+                endpoint.asset_id,
+                endpoint.host,
+                KIND_NOT_CHECKED,
+                f"{label}: not checked (scan time limit reached)",
+                "",
+            )
+        )
 
     reachable = [r for r in reports if r.reachable]
     if not reachable:
@@ -94,7 +149,8 @@ def build_result(reports: List[EndpointReport], not_checked: List[str]) -> dict:
 
     report = {
         "endpoints": [r.to_dict() for r in reports],
-        "not_checked": not_checked,
+        "not_checked": [endpoint_label(e) for e in not_checked],
+        "by_asset": by_asset,
     }
     return {
         "message": message,

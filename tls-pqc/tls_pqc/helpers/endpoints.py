@@ -45,10 +45,23 @@ def parse_ports(value: Optional[str], default: str) -> List[int]:
     return ports
 
 
-def split_host_port(target: str) -> tuple:
-    """'host', 'host:8443', '[2001:db8::1]:443' or a bare IPv6 address, as
-    (host, port or None)."""
+def strip_url(target: str) -> str:
+    """'https://host:8443/path?q' -> 'host:8443': a URL pasted as a manual
+    target keeps its host and port; the scheme, user info, path, query and
+    fragment are dropped. Anything else is returned stripped."""
     target = target.strip()
+    if "://" not in target:
+        return target
+    rest = target.split("://", 1)[1]
+    for separator in ("/", "?", "#"):
+        rest = rest.split(separator, 1)[0]
+    return rest.rsplit("@", 1)[-1]
+
+
+def split_host_port(target: str) -> tuple:
+    """'host', 'host:8443', '[2001:db8::1]:443', a bare IPv6 address or an
+    'https://host[:port]' URL, as (host, port or None)."""
+    target = strip_url(target)
     if target.startswith("["):
         host, _, rest = target[1:].partition("]")
         port = rest[1:] if rest.startswith(":") else ""

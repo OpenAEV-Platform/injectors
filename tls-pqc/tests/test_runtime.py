@@ -8,6 +8,7 @@ import tls_pqc.helpers.openssl_runner as runner_module
 import tls_pqc.models.data as data_module
 import tls_pqc.openaev_tls_pqc as module
 from tls_pqc.configuration.tls_pqc_configs import ConfigLoaderTlsPqc
+from tls_pqc.helpers.endpoints import Endpoint
 from tls_pqc.helpers.tls_probe import EndpointReport
 
 
@@ -171,6 +172,8 @@ class TestProcessMessage(unittest.TestCase):
         instance.helper.api.inject.execution_callback.assert_not_called()
 
     def test_unreachable_report_message(self):
-        result = module.build_result([EndpointReport("x.test", 443)], ["y.test:443"])
+        result = module.build_result(
+            [EndpointReport("x.test", 443)], [Endpoint("y.test", 443)]
+        )
         self.assertIn("1 unreachable", result["message"])
         self.assertIn("1 not checked", result["message"])

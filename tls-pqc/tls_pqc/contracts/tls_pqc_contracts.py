@@ -85,7 +85,10 @@ class TlsPqcContracts:
         )
         targets_manual = ContractText(
             key=TARGETS_KEY,
-            label="Manual targets (comma-separated, host or host:port)",
+            label=(
+                "Manual targets (comma-separated: host, host:port or "
+                "https://host[:port])"
+            ),
             mandatory=False,
             mandatoryConditionFields=[target_selector.key],
             mandatoryConditionValues={target_selector.key: "manual"},
@@ -135,8 +138,10 @@ class TlsPqcContracts:
 
     @staticmethod
     def build_outputs():
+        # Vulnerability entries carry asset_id: OpenAEV attaches each finding
+        # to its target asset (one finding per asset and finding line).
         findings = ContractOutputElement(
-            type=ContractOutputType.Text,
+            type=ContractOutputType.Vulnerability,
             field=FINDINGS_FIELD,
             isMultiple=True,
             isFindingCompatible=True,
