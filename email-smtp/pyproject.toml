@@ -1,6 +1,6 @@
 [project]
 name = "openaev-email-smtp-injector"
-version = "3.261201.0"
+version = "3.261204.0"
 description = "An injector for crafting and sending emails over SMTP"
 readme = "README.md"
 authors = [
@@ -9,12 +9,29 @@ authors = [
 license = "Apache-2.0"
 requires-python = ">=3.14,<4.0"
 
+[project.urls]
+Homepage = "https://filigran.io/"
+Repository = "https://github.com/OpenAEV-Platform/injectors/tree/main/email-smtp"
+Documentation = "https://github.com/OpenAEV-Platform/injectors/tree/main/email-smtp/README.md"
+Issues = "https://github.com/OpenAEV-Platform/injectors/issues"
+
+[project.scripts]
+EmailSMTPInjector = "email_smtp.__main__:main"
+
+[tool.poetry]
+packages = [
+    { include = "email_smtp" },
+]
+
 [tool.poetry.dependencies]
-pyoaev = "3.261201.0"
-injector_common = { path = "../injector_common", develop = true }
+pyoaev = "3.261204.0"
 pydantic = "^2.11.3"
 pydantic-settings = "^2.15.0"
 ioc-finder = "^9.4.1"
+
+[tool.poetry.dependencies.injector_common]
+path = "../injector_common"
+develop = true
 
 [tool.poetry.group.dev.dependencies]
 black = "^26.3.0"
@@ -31,20 +48,6 @@ ty = "^0.0.56"
 coverage = "^7.13.5"
 pytest = "^9.1.1"
 polyfactory = "^2.22.2"
-
-[project.urls]
-Homepage = "https://filigran.io/"
-Repository = "https://github.com/OpenAEV-Platform/injectors/tree/main/email-smtp"
-Documentation = "https://github.com/OpenAEV-Platform/injectors/tree/main/email-smtp/README.md"
-Issues = "https://github.com/OpenAEV-Platform/injectors/issues"
-
-[project.scripts]
-EmailSMTPInjector = "email_smtp.__main__:main"
-
-[tool.poetry]
-packages = [
-    { include = "email_smtp" },
-]
 
 [tool.isort]
 profile = "black"

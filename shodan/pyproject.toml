@@ -1,6 +1,6 @@
 [project]
 name = "openaev-shodan-injector"
-version = "3.261201.0"
+version = "3.261204.0"
 description = "An injector for running with Shodan"
 readme = "README.md"
 authors = [
@@ -9,15 +9,32 @@ authors = [
 license = "Apache-2.0"
 requires-python = ">=3.14,<4.0"
 
+[project.urls]
+Homepage = "https://filigran.io/"
+Repository = "https://github.com/OpenAEV-Platform/injectors/tree/main/shodan"
+Documentation = "https://github.com/OpenAEV-Platform/injectors/tree/main/shodan/README.md"
+Issues = "https://github.com/OpenAEV-Platform/injectors/issues"
+
+[project.scripts]
+ShodanInjector = "shodan.__main__:main"
+
+[tool.poetry]
+packages = [
+    { include = "shodan" },
+]
+
 [tool.poetry.dependencies]
 requests = "^2.33.0"
-pyoaev = "3.261201.0"
-injector_common = { path = "../injector_common", develop = true }
+pyoaev = "3.261204.0"
 pydantic = "^2.11.3"
 pydantic-settings = "^2.15.0"
 limiter = "0.5.0"
 tenacity = "^9.1.2"
 rich = "^14.2.0"
+
+[tool.poetry.dependencies.injector_common]
+path = "../injector_common"
+develop = true
 
 [tool.poetry.group.dev.dependencies]
 black = "^26.3.0"
@@ -34,20 +51,6 @@ types-PyYAML = "^6.0.12"
 coverage = "^7.13.5"
 pytest = "^9.1.1"
 polyfactory = "^2.22.2"
-
-[project.urls]
-Homepage = "https://filigran.io/"
-Repository = "https://github.com/OpenAEV-Platform/injectors/tree/main/shodan"
-Documentation = "https://github.com/OpenAEV-Platform/injectors/tree/main/shodan/README.md"
-Issues = "https://github.com/OpenAEV-Platform/injectors/issues"
-
-[project.scripts]
-ShodanInjector = "shodan.__main__:main"
-
-[tool.poetry]
-packages = [
-    { include = "shodan" },
-]
 
 [tool.isort]
 profile = "black"

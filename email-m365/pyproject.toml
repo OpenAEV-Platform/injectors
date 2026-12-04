@@ -1,6 +1,6 @@
 [project]
 name = "openaev-email-m365-injector"
-version = "3.261201.0"
+version = "3.261204.0"
 description = "An injector for sending emails through Microsoft 365 (Microsoft Graph API)"
 readme = "README.md"
 authors = [
@@ -9,13 +9,21 @@ authors = [
 license = "Apache-2.0"
 requires-python = ">=3.14,<4.0"
 
+[tool.poetry]
+packages = [
+    { include = "email_m365_injector" },
+]
+
 [tool.poetry.dependencies]
 requests = "^2.33.0"
-pyoaev = "3.261201.0"
-injector_common = { path = "../injector_common", develop = true }
+pyoaev = "3.261204.0"
 msal = "^1.31"
 pydantic = "^2.11.3"
 pydantic-settings = "^2.11.0"
+
+[tool.poetry.dependencies.injector_common]
+path = "../injector_common"
+develop = true
 
 [tool.poetry.group.dev.dependencies]
 black = "^26.3.0"
@@ -31,11 +39,6 @@ types-requests = "^2.32"
 coverage = "^7.13.5"
 pytest = "^9.1.1"
 polyfactory = "^2.22.2"
-
-[tool.poetry]
-packages = [
-    { include = "email_m365_injector" },
-]
 
 [tool.isort]
 profile = "black"

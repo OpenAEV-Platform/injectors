@@ -1,6 +1,6 @@
 [project]
 name = "openaev-http-query-injector"
-version = "3.261201.0"
+version = "3.261204.0"
 description = "An injector for executing arbitrary http requests"
 license = "Apache-2.0"
 readme = "README.md"
@@ -9,11 +9,19 @@ authors = [
 ]
 requires-python = ">=3.14,<4.0"
 
+[tool.poetry]
+packages = [
+    { include = "http_query" },
+]
+
 [tool.poetry.dependencies]
 requests = "^2.33.0"
-pyoaev = "3.261201.0"
-injector_common = { path = "../injector_common", develop = true }
+pyoaev = "3.261204.0"
 pydantic = "^2.11.3"
+
+[tool.poetry.dependencies.injector_common]
+path = "../injector_common"
+develop = true
 
 [tool.poetry.group.dev.dependencies]
 black = "^26.3.0"
@@ -30,11 +38,6 @@ types-PyYAML = "^6.0.12"
 coverage = "^7.13.5"
 pytest = "^9.1.1"
 polyfactory = "^2.22.2"
-
-[tool.poetry]
-packages = [
-    { include = "http_query" },
-]
 
 [tool.isort]
 profile = "black"
