@@ -1,0 +1,18 @@
+{
+  "title": "TLS and post-quantum readiness",
+  "slug": "openaev_tls_pqc",
+  "description": "Check what your TLS endpoints actually negotiate: accepted protocol versions, the hybrid post-quantum key exchange X25519MLKEM768, and the certificate chain (key algorithms and sizes, CA certificates on ECDSA P-256 keys that Chrome distrusts from March 2027). Replay the inject after a change to prove it.",
+  "short_description": "Check TLS endpoints for post-quantum readiness",
+  "use_cases": ["Technical"],
+  "verified": false,
+  "last_verified_date": "",
+  "playbook_supported": false,
+  "max_confidence_level": 80,
+  "support_version": "",
+  "subscription_link": "https://www.openssl.org/",
+  "source_code": "https://github.com/OpenAEV-Platform/injectors/tree/main/tls-pqc",
+  "manager_supported": true,
+  "container_version": "rolling",
+  "container_image": "openaev/injector-tls-pqc",
+  "container_type": "INJECTOR"
+}
