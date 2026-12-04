@@ -47,7 +47,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ matrix.injector }}
+            injector_common
 
       - uses: docker/setup-buildx-action@v4
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
@@ -60,23 +63,24 @@ jobs:
           file: "${{ matrix.injector }}/Dockerfile"
           tags: localpytest-${{ matrix.injector }}:latest
           load: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.injector }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.injector }}
           push: false
 
       - uses: addnab/docker-run-action@v3
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
         with:
           image: localpytest-${{ matrix.injector }}:latest
-          options: -v ${{ github.workspace }}:/tmp/github_workspace/
+          options: -v ${{ github.workspace }}/${{ matrix.injector }}/tests:/opt/injector/tests -v ${{ github.workspace }}/${{ matrix.injector }}/pyproject.toml:/tmp/pyproject.toml -v ${{github.workspace }}/injector_common:/injector_common -e POETRY_VIRTUALENVS_CREATE=false -e POETRY_INSTALLER_RE_RESOLVED=false -e POETRY_CACHE_DIR=/tmp/poetry-cache -e POETRY_CONFIG_DIR=/tmp/poetry-config
           run: |
             set -e
-            cd /tmp/github_workspace/${{ matrix.injector }}
+            cd /tmp
             echo "> install and configure poetry"
-            python -m pip install poetry
-            python -m poetry config installer.re-resolve false
-            python -m poetry config virtualenvs.create false
+            python -m pip install --no-cache-dir poetry==2.3.2
             echo "> install dev and test dependencies"
-            python -m poetry install --only=dev,test
+            python -m poetry install --only=test --no-root
+            echo "> reinstalling runtime dependencies"
+            python -m poetry install --only=main --no-root
+            cd /opt/injector
             echo "> run pytest through coverage"
-            python -m coverage run -m pytest
+            python -m coverage run --data-file=/tmp/.coverage -m pytest -v
