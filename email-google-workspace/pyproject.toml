@@ -37,6 +37,11 @@ packages = [
     { include = "email_gws_injector" },
 ]
 
+[tool.pytest.ini_options]
+testpaths = [
+    "./tests",
+]
+
 [tool.isort]
 profile = "black"
 known_local_folder = [

@@ -35,6 +35,11 @@ packages = [
     { include = "netexec" },
 ]
 
+[tool.pytest.ini_options]
+testpaths = [
+    "./tests",
+]
+
 [tool.setuptools.package-data]
 netexec = [
     "img/*.png",

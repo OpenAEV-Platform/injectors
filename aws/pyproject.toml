@@ -36,6 +36,11 @@ packages = [
     { include = "aws" },
 ]
 
+[tool.pytest.ini_options]
+testpaths = [
+    "./tests",
+]
+
 [tool.isort]
 profile = "black"
 known_local_folder = [

@@ -37,6 +37,11 @@ packages = [
     { include = "email_m365_injector" },
 ]
 
+[tool.pytest.ini_options]
+testpaths = [
+    "./tests",
+]
+
 [tool.isort]
 profile = "black"
 known_local_folder = [

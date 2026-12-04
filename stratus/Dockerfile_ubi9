@@ -1,0 +1,63 @@
+FROM registry.access.redhat.com/ubi9/ubi-minimal AS base
+
+RUN set -eux; \
+    microdnf -y upgrade --refresh; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14; \
+    microdnf clean all;
+
+
+FROM base AS builder
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    pip3.14 install --no-cache-dir poetry==2.3.2; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY ./ ./
+RUN set -eux; \
+    poetry build
+
+
+FROM base AS runner
+
+# renovate: datasource=github-releases depName=DataDog/stratus-red-team
+ENV STRATUS_VERSION=2.24.0
+# SHA256 of stratus-red-team_Linux_x86_64.tar.gz for STRATUS_VERSION, taken
+# from the release checksums.txt. Bump both together when upgrading Stratus.
+ENV STRATUS_SHA256=bcc307e72427e785431a89c025388141201fa82d64d2337de20d6a602b0576a0
+
+ARG PYOAEV_GIT_REF_OVERRIDE=""
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY --from=builder /opt/injector/ ./
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip curl tar libc6-compat; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    (cd dist && pip3.14 install --no-cache-dir "$(ls *.whl)"); \
+    curl -fSsL "https://github.com/DataDog/stratus-red-team/releases/download/v${STRATUS_VERSION}/stratus-red-team_Linux_x86_64.tar.gz" \
+        -o /tmp/stratus.tar.gz; \
+    echo "${STRATUS_SHA256}  /tmp/stratus.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/stratus.tar.gz -C /usr/local/bin stratus; \
+    rm /tmp/stratus.tar.gz; \
+    stratus --help > /dev/null; \
+    if [ -n "${PYOAEV_GIT_REF_OVERRIDE}" ] ; then \
+        echo "Forcing specific version of client-python"; \
+        microdnf -y --setopt=install_weak_deps=0 install git-core; \
+        pip3.14 uninstall -y pyoaev; \
+        pip3.14 install --no-cache-dir git+https://github.com/OpenAEV-Platform/client-python@${PYOAEV_GIT_REF_OVERRIDE}; \
+        microdnf -y remove git-core; \
+    fi; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+CMD ["python3.14", "-m", "stratus.openaev_stratus"]

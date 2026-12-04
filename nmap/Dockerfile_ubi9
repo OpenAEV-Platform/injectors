@@ -1,0 +1,60 @@
+FROM registry.access.redhat.com/ubi9/ubi-minimal AS base
+
+RUN set -eux; \
+    microdnf -y upgrade --refresh; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14; \
+    microdnf clean all;
+
+
+FROM base AS builder
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    pip3.14 install --no-cache-dir poetry==2.3.2; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY ./ ./
+RUN set -eux; \
+    poetry build
+
+
+FROM base AS runner
+
+# -sV starts the NSE engine: on Alpine nse_main.lua and nselib ship in
+# nmap-nselibs and the scripts in nmap-scripts, not in nmap itself.
+RUN microdnf -y --setopt=install_weak_deps=0 install nmap nmap-nselibs nmap-scripts
+# Smoke test: service detection must start and report the host, else the
+# image build fails (the -sV contract would exit 1 at run time).
+RUN nmap -Pn -sT -sV --version-light -p 1 -oX - 127.0.0.1 > /tmp/nmap-smoke.xml \
+    && grep -q '<host ' /tmp/nmap-smoke.xml \
+    && rm -f /tmp/nmap-smoke.xml
+
+ARG PYOAEV_GIT_REF_OVERRIDE=""
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY --from=builder /opt/injector/ ./
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    (cd dist && pip3.14 install --no-cache-dir "$(ls *.whl)"); \
+    if [ -n "${PYOAEV_GIT_REF_OVERRIDE}" ] ; then \
+        echo "Forcing specific version of client-python"; \
+        microdnf -y --setopt=install_weak_deps=0 install git-core; \
+        pip3.14 uninstall -y pyoaev; \
+        pip3.14 install --no-cache-dir git+https://github.com/OpenAEV-Platform/client-python@${PYOAEV_GIT_REF_OVERRIDE}; \
+        microdnf -y remove git-core; \
+    fi; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+CMD ["python3.14", "-m", "nmap.openaev_nmap"]
