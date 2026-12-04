@@ -37,6 +37,11 @@ packages = [
     { include = "nuclei" },
 ]
 
+[tool.pytest.ini_options]
+testpaths = [
+    "./tests",
+]
+
 [tool.isort]
 profile = "black"
 known_local_folder = [
