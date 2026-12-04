@@ -36,7 +36,7 @@ isort = "^8.0.1"
 mypy = "^1.18.2"
 pip-audit = "^2.9.0"
 pre-commit = "^4.6.0"
-ruff = "^0.14.13"
+ruff = "^0.17.0"
 types-PyYAML = "^6.0.12"
 
 [tool.poetry.group.test.dependencies]
