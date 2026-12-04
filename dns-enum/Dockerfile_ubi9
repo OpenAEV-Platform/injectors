@@ -1,0 +1,65 @@
+FROM registry.access.redhat.com/ubi9/ubi-minimal AS base
+
+RUN set -eux; \
+    microdnf -y upgrade --refresh; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14; \
+    microdnf clean all;
+
+
+FROM base AS builder
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    pip3.14 install --no-cache-dir poetry==2.3.2; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY ./ ./
+RUN set -eux; \
+    poetry build
+
+
+FROM base AS runner
+
+ARG PYOAEV_GIT_REF_OVERRIDE=""
+
+WORKDIR /opt/injector_common
+COPY --from=injector_common ./ ./
+
+WORKDIR /opt/injector
+COPY --from=builder /opt/injector/ ./
+
+RUN set -eux; \
+    microdnf -y --setopt=install_weak_deps=0 install python3.14-pip; \
+    pip3.14 install --no-cache-dir -U certifi; \
+    (cd dist && pip3.14 install --no-cache-dir "$(ls *.whl)"); \
+    if [ -n "${PYOAEV_GIT_REF_OVERRIDE}" ] ; then \
+        echo "Forcing specific version of client-python"; \
+        microdnf -y --setopt=install_weak_deps=0 install git-core; \
+        pip3.14 uninstall -y pyoaev; \
+        pip3.14 install --no-cache-dir git+https://github.com/OpenAEV-Platform/client-python@${PYOAEV_GIT_REF_OVERRIDE}; \
+        microdnf -y remove git-core; \
+    fi; \
+    microdnf -y remove python3.14-pip; \
+    microdnf clean all;
+
+# renovate: datasource=github-releases depName=projectdiscovery/subfinder
+ARG SUBFINDER_VERSION=2.17.0
+ARG SUBFINDER_URL=https://github.com/projectdiscovery/subfinder/releases/download/v${SUBFINDER_VERSION}/subfinder_${SUBFINDER_VERSION}_linux_amd64.zip
+ADD ${SUBFINDER_URL} /tmp
+RUN unzip -o /tmp/subfinder_${SUBFINDER_VERSION}_linux_amd64.zip subfinder -d /usr/local/bin/ \
+    && rm /tmp/subfinder_${SUBFINDER_VERSION}_linux_amd64.zip
+
+# renovate: datasource=github-releases depName=projectdiscovery/dnsx
+ARG DNSX_VERSION=1.3.1
+ARG DNSX_URL=https://github.com/projectdiscovery/dnsx/releases/download/v${DNSX_VERSION}/dnsx_${DNSX_VERSION}_linux_amd64.zip
+ADD ${DNSX_URL} /tmp
+RUN unzip -o /tmp/dnsx_${DNSX_VERSION}_linux_amd64.zip dnsx -d /usr/local/bin/ \
+    && rm /tmp/dnsx_${DNSX_VERSION}_linux_amd64.zip
+
+CMD ["python3.14", "-m", "dns_enum.openaev_dns_enum"]
