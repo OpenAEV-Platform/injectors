@@ -106,6 +106,11 @@ class CensysClient:
             outputs={"hosts": hosts, "ports": ports},
         )
 
+    def search_host_hits(self, query: str) -> List[Dict]:
+        """The raw host hits of a query, every page up to ``max_pages``.
+        Raises requests.RequestException on an API or network error."""
+        return self._search_all_hits("/api/v2/hosts/search", query)
+
     def search_certificates(self, query: str) -> CensysResult:
         try:
             hits = self._search_all_hits("/api/v2/certificates/search", query)

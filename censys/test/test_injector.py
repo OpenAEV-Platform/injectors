@@ -1,3 +1,4 @@
+import json
 import os
 from unittest import TestCase
 from unittest.mock import MagicMock, mock_open, patch
@@ -6,6 +7,7 @@ import censys_injector.openaev_censys as mod
 from censys_injector.client.censys_client import CensysResult
 from censys_injector.contracts_censys import (
     CERT_SEARCH_CONTRACT,
+    DOMAIN_DISCOVERY_CONTRACT,
     HOST_SEARCH_CONTRACT,
 )
 
@@ -76,6 +78,34 @@ class ProcessMessageTest(TestCase):
         injector.client = MagicMock()
         injector.process_message(_data("nope", {"query": "x"}))
         self.assertEqual(self._callback(injector)["execution_status"], "ERROR")
+
+    def test_domain_discovery_sends_found_assets(self):
+        injector = make_injector()
+        injector.client = MagicMock()
+        injector.client.search_host_hits.return_value = [
+            {"ip": "1.2.3.4", "dns": {"names": ["www.example.com"]}},
+            {"ip": "9.9.9.9", "dns": {"names": ["cdn.other.net"]}},
+        ]
+        injector.process_message(
+            _data(
+                DOMAIN_DISCOVERY_CONTRACT,
+                {"domain": "example.com", "auto_create_assets": True},
+            )
+        )
+        callback = self._callback(injector)
+        self.assertEqual(callback["execution_status"], "SUCCESS")
+        outputs = json.loads(callback["execution_output_structured"])
+        self.assertEqual(
+            [a["name"] for a in outputs["found_assets"]], ["www.example.com"]
+        )
+        self.assertEqual(outputs["out_of_scope"], ["9.9.9.9 (cdn.other.net)"])
+
+    def test_domain_discovery_without_domain_reports_error(self):
+        injector = make_injector()
+        injector.client = MagicMock()
+        injector.process_message(_data(DOMAIN_DISCOVERY_CONTRACT, {}))
+        self.assertEqual(self._callback(injector)["execution_status"], "ERROR")
+        injector.client.search_host_hits.assert_not_called()
 
     def test_start_listens(self):
         injector = make_injector()
