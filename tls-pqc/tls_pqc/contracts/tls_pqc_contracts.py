@@ -21,12 +21,14 @@ from pyoaev.contracts.contract_config import (
 from pyoaev.security_domain.types import SecurityDomains
 from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
+    CONFIRMED_HOSTS_KEY,
     DEFAULT_PORTS,
     FINDINGS_FIELD,
     OUTPUT_LABELS,
     PORTS_KEY,
     PQC_READY_FIELD,
     PROBE_TIMEOUT_KEY,
+    SCOPE_DOMAINS_KEY,
     TLS_PQC_CHECK_CONTRACT,
     TYPE,
 )
@@ -106,6 +108,22 @@ class TlsPqcContracts:
             label="Timeout per handshake in seconds (empty: deployment default)",
             mandatory=False,
         )
+        scope_domains = ContractText(
+            key=SCOPE_DOMAINS_KEY,
+            label=(
+                "Scope domains, comma-separated (empty: no scope guard). Only "
+                "these domains and their subdomains are probed"
+            ),
+            mandatory=False,
+        )
+        confirmed_hosts = ContractText(
+            key=CONFIRMED_HOSTS_KEY,
+            label=(
+                "Out-of-scope hosts confirmed for probing, comma-separated "
+                "(host names or IPs)"
+            ),
+            mandatory=False,
+        )
         expectations = ContractExpectations(
             key="expectations",
             label="Expectations",
@@ -133,6 +151,8 @@ class TlsPqcContracts:
             targets_manual,
             ports,
             probe_timeout,
+            scope_domains,
+            confirmed_hosts,
             expectations,
         ]
 

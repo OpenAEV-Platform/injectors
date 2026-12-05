@@ -6,6 +6,9 @@ TLS_PQC_CHECK_CONTRACT = "8f3c2a71-5d4e-4b9a-a6c1-3e7f90d2b154"
 PORTS_KEY = "ports"
 DEFAULT_PORTS = "443"
 PROBE_TIMEOUT_KEY = "probe_timeout_seconds"
+# Scope guard: empty = every target is probed (the behaviour before the guard).
+SCOPE_DOMAINS_KEY = "scope_domains"
+CONFIRMED_HOSTS_KEY = "confirmed_out_of_scope_hosts"
 
 # -- OUTPUT FIELDS --
 FINDINGS_FIELD = "findings"

@@ -163,6 +163,22 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
     }
 
 
+def add_out_of_scope(result: dict, out_of_scope: List[Endpoint]) -> int:
+    """Name the endpoints the scope guard held back in the message and in the
+    full report (``out_of_scope``); they were never probed. Returns their
+    count."""
+    labels = [endpoint_label(e) for e in list(out_of_scope or [])]
+    if not labels:
+        return 0
+    result[
+        "message"
+    ] += f", {len(labels)} held back out of scope (not probed): " + ", ".join(labels)
+    report = json.loads(result["outputs"][ACTION_OUTPUT_FIELD])
+    report["out_of_scope"] = labels
+    result["outputs"][ACTION_OUTPUT_FIELD] = json.dumps(report, sort_keys=True)
+    return len(labels)
+
+
 class OpenAEVTlsPqc:
     def __init__(self):
         self.config_loader = ConfigLoader()
@@ -230,6 +246,10 @@ class OpenAEVTlsPqc:
             status = result["status"]
             if status == EXECUTED and Targets.skipped_of(msg_data.target_results):
                 # Assets without a target value were never checked.
+                status = WARNING
+            held_back = add_out_of_scope(result, msg_data.out_of_scope)
+            if status == EXECUTED and held_back:
+                # Targets outside the scope domains were never checked.
                 status = WARNING
             callback_data = {
                 "execution_message": result["message"],

@@ -6,6 +6,7 @@ import requests
 from censys_injector.client.censys_client import CensysClient
 from censys_injector.contracts_censys import (
     CERT_SEARCH_CONTRACT,
+    DOMAIN_DISCOVERY_CONTRACT,
     HOST_SEARCH_CONTRACT,
     CensysContracts,
 )
@@ -15,7 +16,9 @@ class ContractsTest(TestCase):
     def test_build_contract(self):
         contracts = CensysContracts.build_contract()
         ids = {c["contract_id"] for c in contracts}
-        self.assertEqual(ids, {HOST_SEARCH_CONTRACT, CERT_SEARCH_CONTRACT})
+        self.assertEqual(
+            ids, {HOST_SEARCH_CONTRACT, CERT_SEARCH_CONTRACT, DOMAIN_DISCOVERY_CONTRACT}
+        )
 
     def test_contracts_carry_available_expectations(self):
         contracts = CensysContracts.build_contract()
