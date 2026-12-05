@@ -1,0 +1,217 @@
+"""Domain discovery on Censys: query, scope guard and asset output.
+
+A seed domain (``filigran.io``) is searched in the Censys host data set by its
+DNS names and certificate names. Each host found is in scope when one of its
+names is the seed or a subdomain of it; any other host is out of scope. In-scope
+hosts become ``found_assets`` entries (the OpenAEV asset output, created by the
+platform when "Auto-Create assets" is ticked); out-of-scope hosts are only
+listed, unless the inject explicitly asks to create them too, tagged "to
+confirm" so a dynamic asset group can keep them away from active checks.
+"""
+
+import ipaddress
+from typing import Dict, List, Optional, Tuple
+
+from injector_common.scope import in_scope, normalize_name
+
+SOURCE_TAG = "source:censys.io"
+IN_SCOPE_TAG = "pqc-scope:in-scope"
+TO_CONFIRM_TAG = "pqc-scope:to-confirm"
+
+
+def build_query(domains: List[str], organization: Optional[str] = None) -> str:
+    """The Censys host search query of a domain discovery: the hosts whose DNS
+    names or certificate names carry a seed domain, or whose certificate names
+    the organization when one is given."""
+    clauses: List[str] = []
+    for domain in domains:
+        clauses.append(f'dns.names: "{domain}"')
+        clauses.append(f'dns.reverse_dns.names: "{domain}"')
+        clauses.append(f'services.tls.certificates.leaf_data.names: "{domain}"')
+    if organization and organization.strip():
+        org = organization.strip().replace('"', "")
+        clauses.append(
+            f'services.tls.certificates.leaf_data.subject.organization: "{org}"'
+        )
+    return " or ".join(clauses)
+
+
+def _is_ip(value: Optional[str]) -> bool:
+    try:
+        ipaddress.ip_address(value or "")
+        return True
+    except ValueError:
+        return False
+
+
+def _leaf_data(service: Dict) -> Dict:
+    tls = service.get("tls") or {}
+    certificates = tls.get("certificates") or {}
+    return certificates.get("leaf_data") or {}
+
+
+def host_names(hit: Dict) -> List[str]:
+    """Every name Censys gives for a host: DNS names, reverse DNS names and the
+    names of the certificates its services present, normalized, in order."""
+    names: List[str] = []
+    dns = hit.get("dns") or {}
+    candidates: List[str] = list(dns.get("names") or [])
+    candidates += list((dns.get("reverse_dns") or {}).get("names") or [])
+    for service in hit.get("services") or []:
+        leaf = _leaf_data(service)
+        candidates += list(leaf.get("names") or [])
+        common_name = (leaf.get("subject") or {}).get("common_name")
+        if isinstance(common_name, list):
+            candidates += common_name
+        elif common_name:
+            candidates.append(common_name)
+    for candidate in candidates:
+        name = normalize_name(candidate)
+        if name and not _is_ip(name) and name not in names:
+            names.append(name)
+    return names
+
+
+def certificate_entries(hit: Dict) -> List[Dict]:
+    """The certificate fields Censys returns per TLS service of a host: port,
+    fingerprint, signature algorithm, key type and size, issuer, TLS version.
+    A field Censys did not return is left out."""
+    entries: List[Dict] = []
+    for service in hit.get("services") or []:
+        tls = service.get("tls") or {}
+        leaf = _leaf_data(service)
+        fingerprint = service.get("certificate") or (tls.get("certificates") or {}).get(
+            "leaf_fp_sha_256"
+        )
+        if not fingerprint and not leaf:
+            continue
+        entry: Dict = {"ip": hit.get("ip"), "port": service.get("port")}
+        if fingerprint:
+            entry["fingerprint_sha256"] = fingerprint
+        signature = (leaf.get("signature") or {}).get("signature_algorithm") or {}
+        if signature.get("name"):
+            entry["signature_algorithm"] = signature["name"]
+        public_key = leaf.get("public_key") or {}
+        if public_key.get("key_algorithm"):
+            entry["key_algorithm"] = public_key["key_algorithm"]
+        if public_key.get("rsa", {}).get("length"):
+            entry["key_size"] = public_key["rsa"]["length"]
+        elif public_key.get("ecdsa", {}).get("length"):
+            entry["key_size"] = public_key["ecdsa"]["length"]
+        issuer = leaf.get("issuer_dn") or (leaf.get("issuer") or {}).get("common_name")
+        if issuer:
+            entry["issuer"] = issuer if isinstance(issuer, str) else ", ".join(issuer)
+        version = tls.get("version_selected")
+        if version:
+            entry["tls_version"] = version
+        if leaf.get("names"):
+            entry["names"] = [normalize_name(n) for n in leaf["names"]]
+        entries.append(entry)
+    return entries
+
+
+def _asset(name: str, ips: List[str], tag: str, origin: str) -> Dict:
+    """One OpenAEV asset output entry (AssetOutputProcessor: an Endpoint needs
+    name, type, external_reference and extended_attributes.platform and arch)."""
+    return {
+        "name": name,
+        "type": "Endpoint",
+        "description": f"Asset discovered by the Censys injector ({origin}).",
+        "external_reference": "",
+        "tags": [SOURCE_TAG, tag],
+        "extended_attributes": {
+            "ip_addresses": sorted(set(ips)),
+            "platform": "Unknown",
+            "hostname": name,
+            "mac_addresses": [],
+            "arch": "Unknown",
+            "end_of_life": False,
+        },
+    }
+
+
+def discover(
+    hits: List[Dict],
+    domains: List[str],
+    create_out_of_scope: bool = False,
+) -> Tuple[Dict[str, list], List[str]]:
+    """Split the hosts of a domain discovery by scope.
+
+    Returns the structured outputs (``found_assets``, ``hosts``, ``ports``,
+    ``certificates``, ``out_of_scope``) and the in-scope host names. One asset
+    per in-scope name, its IPs merged across hits. A host without an in-scope
+    name is listed in ``out_of_scope`` as 'ip (names)' and is an asset only when
+    ``create_out_of_scope`` is set, tagged "to confirm"."""
+    in_scope_ips: Dict[str, set] = {}
+    out_scope_ips: Dict[str, set] = {}
+    out_of_scope: List[str] = []
+    hosts: List[str] = []
+    ports: set = set()
+    certificates: List[str] = []
+    origin = "seed " + ", ".join(domains)
+
+    for hit in hits:
+        ip = hit.get("ip")
+        if not _is_ip(ip):
+            continue
+        names = host_names(hit)
+        scoped = [n for n in names if in_scope(n, domains)]
+        if scoped:
+            if ip not in hosts and ipaddress.ip_address(ip).version == 4:
+                hosts.append(ip)
+            for service in hit.get("services") or []:
+                if service.get("port"):
+                    ports.add(int(service["port"]))
+            for entry in certificate_entries(hit):
+                certificates.append(_certificate_line(entry))
+            for name in scoped:
+                in_scope_ips.setdefault(name, set()).add(ip)
+        else:
+            label = f"{ip} ({', '.join(names)})" if names else ip
+            if label not in out_of_scope:
+                out_of_scope.append(label)
+            for name in names or [ip]:
+                out_scope_ips.setdefault(name, set()).add(ip)
+
+    found_assets = [
+        _asset(name, list(ips), IN_SCOPE_TAG, origin)
+        for name, ips in sorted(in_scope_ips.items())
+    ]
+    if create_out_of_scope:
+        found_assets += [
+            _asset(name, list(ips), TO_CONFIRM_TAG, origin)
+            for name, ips in sorted(out_scope_ips.items())
+            if name not in in_scope_ips
+        ]
+    outputs = {
+        "found_assets": found_assets,
+        "hosts": hosts,
+        "ports": sorted(ports),
+        "certificates": certificates,
+        "out_of_scope": out_of_scope,
+    }
+    return outputs, sorted(in_scope_ips)
+
+
+def _certificate_line(entry: Dict) -> str:
+    """'1.2.3.4:443 sha256 <fp>, signature sha256WithRSAEncryption, key RSA 2048,
+    issuer <dn>, TLSv1_3': one stable line per certificate."""
+    parts = [f"{entry.get('ip')}:{entry.get('port')}"]
+    if entry.get("fingerprint_sha256"):
+        parts.append(f"sha256 {entry['fingerprint_sha256']}")
+    details = []
+    if entry.get("signature_algorithm"):
+        details.append(f"signature {entry['signature_algorithm']}")
+    if entry.get("key_algorithm"):
+        key = f"key {entry['key_algorithm']}"
+        if entry.get("key_size"):
+            key += f" {entry['key_size']}"
+        details.append(key)
+    if entry.get("issuer"):
+        details.append(f"issuer {entry['issuer']}")
+    if entry.get("tls_version"):
+        details.append(entry["tls_version"])
+    line = " ".join(parts)
+    if details:
+        line += ", " + ", ".join(details)
+    return line

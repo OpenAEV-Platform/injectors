@@ -2,6 +2,7 @@ from pyoaev.contracts import ContractBuilder
 from pyoaev.contracts.contract_config import (
     Contract,
     ContractCardinality,
+    ContractCheckbox,
     ContractConfig,
     ContractExpectations,
     ContractOutputElement,
@@ -18,6 +19,13 @@ TYPE = "openaev_censys"
 
 HOST_SEARCH_CONTRACT = "9c5d4e7f-3d44-4f51-8e60-4b5c6d7e8f90"
 CERT_SEARCH_CONTRACT = "9c5d4e7f-3d44-4f51-8e60-4b5c6d7e8f91"
+DOMAIN_DISCOVERY_CONTRACT = "9c5d4e7f-3d44-4f51-8e60-4b5c6d7e8f92"
+
+# -- DOMAIN DISCOVERY FIELDS --
+DOMAIN_KEY = "domain"
+ORGANIZATION_KEY = "organization"
+AUTO_CREATE_ASSETS_KEY = "auto_create_assets"
+CREATE_OUT_OF_SCOPE_KEY = "create_out_of_scope_assets"
 
 
 class CensysContracts:
@@ -112,4 +120,98 @@ class CensysContracts:
             domains=[SecurityDomains.NETWORK.value],
         )
 
-        return prepare_contracts([host_contract, cert_contract])
+        discovery_contract = Contract(
+            contract_id=DOMAIN_DISCOVERY_CONTRACT,
+            config=contract_config,
+            label={
+                SupportedLanguage.en: "Censys - Domain discovery",
+                SupportedLanguage.fr: "Censys - Découverte de domaine",
+            },
+            fields=ContractBuilder()
+            .add_fields(CensysContracts.domain_discovery_fields(expectations))
+            .build_fields(),
+            outputs=ContractBuilder()
+            .add_outputs(CensysContracts.domain_discovery_outputs())
+            .build_outputs(),
+            manual=False,
+            domains=[SecurityDomains.NETWORK.value],
+            # T1596: Search Open Technical Databases.
+            contract_attack_patterns_external_ids=["T1596"],
+        )
+
+        return prepare_contracts([host_contract, cert_contract, discovery_contract])
+
+    @staticmethod
+    def domain_discovery_fields(expectations) -> list:
+        """Seed domain, organization and the two asset options. Both options are
+        off by default: a discovery creates nothing unless asked, and never an
+        out-of-scope asset unless that second box is ticked too."""
+        domain = ContractText(
+            key=DOMAIN_KEY,
+            label="Seed domain(s), comma-separated (e.g. example.com)",
+            mandatory=True,
+        )
+        organization = ContractText(
+            key=ORGANIZATION_KEY,
+            label="Organization in the certificate subject (optional)",
+            mandatory=False,
+        )
+        auto_create = ContractCheckbox(
+            key=AUTO_CREATE_ASSETS_KEY,
+            label="Auto-Create assets",
+            defaultValue=False,
+            mandatory=False,
+        )
+        create_out_of_scope = ContractCheckbox(
+            key=CREATE_OUT_OF_SCOPE_KEY,
+            label=(
+                "Also create out-of-scope assets, tagged 'pqc-scope:to-confirm' "
+                "(off: only the seed domain and its subdomains)"
+            ),
+            defaultValue=False,
+            mandatory=False,
+        )
+        return [domain, organization, auto_create, create_out_of_scope, expectations]
+
+    @staticmethod
+    def domain_discovery_outputs() -> list:
+        labels = ["censys", "discovery"]
+        return [
+            # Same output as Shodan Domain Discovery: OpenAEV creates the
+            # endpoints when the inject ticks Auto-Create assets.
+            ContractOutputElement(
+                type=ContractOutputType.Asset,
+                field="found_assets",
+                isMultiple=True,
+                isFindingCompatible=False,
+                labels=labels,
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.IPv4,
+                field="hosts",
+                isMultiple=True,
+                isFindingCompatible=True,
+                labels=labels,
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.Port,
+                field="ports",
+                isMultiple=True,
+                isFindingCompatible=True,
+                labels=labels,
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.Text,
+                field="certificates",
+                isMultiple=True,
+                isFindingCompatible=False,
+                labels=labels + ["certificate"],
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.Text,
+                field="out_of_scope",
+                isMultiple=True,
+                isFindingCompatible=False,
+                labels=labels + ["to-confirm"],
+            ),
+        ]

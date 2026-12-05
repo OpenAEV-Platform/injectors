@@ -1,5 +1,11 @@
 from typing import List
 
+from injector_common.constants import (
+    TARGET_PROPERTY_SELECTOR_KEY,
+    TARGET_SELECTOR_KEY,
+    TARGETS_KEY,
+)
+from injector_common.targets import TargetProperty, target_property_choices_dict
 from pyoaev.contracts import ContractBuilder
 from pyoaev.contracts.contract_config import (
     Contract,
@@ -21,22 +27,17 @@ from pyoaev.contracts.contract_config import (
 from pyoaev.security_domain.types import SecurityDomains
 from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
+    CONFIRMED_HOSTS_KEY,
     DEFAULT_PORTS,
     FINDINGS_FIELD,
     OUTPUT_LABELS,
     PORTS_KEY,
     PQC_READY_FIELD,
     PROBE_TIMEOUT_KEY,
+    SCOPE_DOMAINS_KEY,
     TLS_PQC_CHECK_CONTRACT,
     TYPE,
 )
-
-from injector_common.constants import (
-    TARGET_PROPERTY_SELECTOR_KEY,
-    TARGET_SELECTOR_KEY,
-    TARGETS_KEY,
-)
-from injector_common.targets import TargetProperty, target_property_choices_dict
 
 
 class TlsPqcContracts:
@@ -106,6 +107,22 @@ class TlsPqcContracts:
             label="Timeout per handshake in seconds (empty: deployment default)",
             mandatory=False,
         )
+        scope_domains = ContractText(
+            key=SCOPE_DOMAINS_KEY,
+            label=(
+                "Scope domains, comma-separated (empty: no scope guard). Only "
+                "these domains and their subdomains are probed"
+            ),
+            mandatory=False,
+        )
+        confirmed_hosts = ContractText(
+            key=CONFIRMED_HOSTS_KEY,
+            label=(
+                "Out-of-scope hosts confirmed for probing, comma-separated "
+                "(host names or IPs)"
+            ),
+            mandatory=False,
+        )
         expectations = ContractExpectations(
             key="expectations",
             label="Expectations",
@@ -133,6 +150,8 @@ class TlsPqcContracts:
             targets_manual,
             ports,
             probe_timeout,
+            scope_domains,
+            confirmed_hosts,
             expectations,
         ]
 

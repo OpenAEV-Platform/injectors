@@ -23,6 +23,7 @@ The findings are worded the same way on every run, so replaying the inject after
 - [Configuration variables](#configuration-variables)
 - [Deployment](#deployment)
 - [Inject contract](#inject-contract)
+- [Scope guard](#scope-guard)
 - [Outputs](#outputs)
 - [What "post-quantum ready" means here](#what-post-quantum-ready-means-here)
 - [Limits](#limits)
@@ -98,7 +99,22 @@ poetry run python -m tls_pqc.openaev_tls_pqc
 | Manual targets                | Comma-separated `host`, `host:port` or `https://host[:port]` (the scheme and path are dropped); a target with a port keeps its own port. |
 | TLS ports to check            | Comma-separated ports, default `443`.                                                             |
 | Timeout per handshake         | Seconds; empty takes the deployment default.                                                      |
+| Scope domains                 | Optional, comma-separated. When set, only these domains and their subdomains are probed (scope guard below). Empty: every target is probed. |
+| Out-of-scope hosts confirmed  | Optional, comma-separated host names or IPs the user confirmed: probed even outside the scope domains. |
 | Expectations                  | "Post-quantum ready", a manual expectation validated from the findings.                           |
+
+## Scope guard
+
+With scope domains set, an endpoint is probed only when its host is a scope domain or one of their subdomains, when
+the asset it stands for has such a hostname (an asset targeted by its IP), or when the host is listed among the
+confirmed out-of-scope hosts. Every other endpoint is held back: it is never probed, it is named in the inject message
+(`N held back out of scope (not probed): host:port, ...`) and in `action_output` (`out_of_scope`), and the inject ends
+`WARNING`. When every target is out of scope, nothing is probed and the inject ends `ERROR`.
+
+This pairs with the Censys domain discovery contract: the assets it creates carry `pqc-scope:in-scope` or
+`pqc-scope:to-confirm`, a dynamic asset group on the first tag (plus the assets added by hand) is the target, and the
+scope domains repeat the seed, so an asset from another source (Shodan Domain Discovery tags `source:shodan.io` only)
+or a mistagged one is still not probed outside the seed domain.
 
 ## Outputs
 

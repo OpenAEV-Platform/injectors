@@ -2,21 +2,6 @@ import json
 import time
 from typing import Callable, Dict, List, Optional
 
-from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
-from tls_pqc.configuration.config_loader import ConfigLoader
-from tls_pqc.contracts.tls_pqc_constants import (
-    ACTION_OUTPUT_FIELD,
-    FINDINGS_FIELD,
-    PQC_READY_FIELD,
-)
-from tls_pqc.helpers.endpoints import Endpoint
-from tls_pqc.helpers.tls_probe import (
-    KIND_NOT_CHECKED,
-    EndpointReport,
-    probe_endpoint,
-)
-from tls_pqc.models.data import MessageData
-
 from injector_common.callbacks import call_with_retry
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone
@@ -33,6 +18,20 @@ from injector_common.scan_budget import (
     send_scan_time_limit_trace,
 )
 from injector_common.targets import Targets
+from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+from tls_pqc.configuration.config_loader import ConfigLoader
+from tls_pqc.contracts.tls_pqc_constants import (
+    ACTION_OUTPUT_FIELD,
+    FINDINGS_FIELD,
+    PQC_READY_FIELD,
+)
+from tls_pqc.helpers.endpoints import Endpoint
+from tls_pqc.helpers.tls_probe import (
+    KIND_NOT_CHECKED,
+    EndpointReport,
+    probe_endpoint,
+)
+from tls_pqc.models.data import MessageData
 
 # Deployment variable of the whole-run ceiling, named in the time limit traces.
 DEPLOYMENT_VARIABLE = "TLS_PQC_SCAN_TIMEOUT"
@@ -163,6 +162,22 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
     }
 
 
+def add_out_of_scope(result: dict, out_of_scope: List[Endpoint]) -> int:
+    """Name the endpoints the scope guard held back in the message and in the
+    full report (``out_of_scope``); they were never probed. Returns their
+    count."""
+    labels = [endpoint_label(e) for e in list(out_of_scope or [])]
+    if not labels:
+        return 0
+    result[
+        "message"
+    ] += f", {len(labels)} held back out of scope (not probed): " + ", ".join(labels)
+    report = json.loads(result["outputs"][ACTION_OUTPUT_FIELD])
+    report["out_of_scope"] = labels
+    result["outputs"][ACTION_OUTPUT_FIELD] = json.dumps(report, sort_keys=True)
+    return len(labels)
+
+
 class OpenAEVTlsPqc:
     def __init__(self):
         self.config_loader = ConfigLoader()
@@ -230,6 +245,10 @@ class OpenAEVTlsPqc:
             status = result["status"]
             if status == EXECUTED and Targets.skipped_of(msg_data.target_results):
                 # Assets without a target value were never checked.
+                status = WARNING
+            held_back = add_out_of_scope(result, msg_data.out_of_scope)
+            if status == EXECUTED and held_back:
+                # Targets outside the scope domains were never checked.
                 status = WARNING
             callback_data = {
                 "execution_message": result["message"],
