@@ -11,6 +11,27 @@ from tls_pqc.configuration.tls_pqc_configs import ConfigLoaderTlsPqc
 from tls_pqc.helpers.endpoints import Endpoint
 from tls_pqc.helpers.tls_probe import EndpointReport
 
+from injector_common.outcomes import MAX_TRACE_MESSAGE_LENGTH
+from injector_common.targets import (
+    SkippedAsset,
+    TargetExtractionResult,
+    TargetResolution,
+)
+
+run_checks = module.run_checks
+
+
+def ready_report(host):
+    return EndpointReport(
+        host=host,
+        port=443,
+        reachable=True,
+        hybrid_pqc=True,
+        negotiated_group="X25519MLKEM768",
+        negotiated_version="TLSv1.3",
+        accepted_versions=["TLSv1.3"],
+    )
+
 
 class TestRunSClient(unittest.TestCase):
     @patch.object(runner_module.subprocess, "run")
@@ -170,6 +191,104 @@ class TestProcessMessage(unittest.TestCase):
         instance = injector()
         instance.process_message({})
         instance.helper.api.inject.execution_callback.assert_not_called()
+
+    @patch.object(module, "send_scan_time_limit_trace")
+    @patch.object(module, "resolve_scan_timeout")
+    @patch.object(module, "run_checks")
+    @patch.object(module, "MessageData")
+    def test_one_trace_per_tested_asset(self, m_data, m_checks, m_limit, m_trace):
+        instance = injector()
+        msg = m_data.return_value
+        msg.inject_id = "inject-1"
+        msg.probe_timeout = None
+        msg.target_results = TargetExtractionResult(
+            targets=["web.test", "192.0.2.2", "manual.test"],
+            ip_to_asset_id_map={"web.test": "asset-web", "192.0.2.2": "asset-db"},
+            resolutions=[
+                TargetResolution("web.test", "asset-web", "web-01", "hostname"),
+                TargetResolution("192.0.2.2", "asset-db", "db-02", "seen_ip"),
+            ],
+            skipped=[SkippedAsset("asset-off", "off-03", "seen_ip", "no seen IP")],
+        )
+        msg.get_endpoints.return_value = [
+            Endpoint("web.test", 443, "asset-web"),
+            Endpoint("192.0.2.2", 443, "asset-db"),
+            Endpoint("manual.test", 443),
+        ]
+        m_limit.return_value = SimpleNamespace(seconds=100)
+
+        def probe(host, port, server_name, asset_id, timeout):
+            r = ready_report(host) if host != "192.0.2.2" else EndpointReport(host, 443)
+            r.asset_id = asset_id
+            return r
+
+        m_checks.side_effect = lambda endpoints, **kwargs: run_checks(
+            endpoints, probe=probe, clock=lambda: 0, **kwargs
+        )
+
+        instance.process_message(message({}))
+
+        traces = [
+            c.kwargs["data"]
+            for c in instance.helper.api.inject.execution_callback.call_args_list
+        ]
+        self.assertEqual(
+            [
+                (t["execution_action"], t["execution_status"])
+                + tuple(t.get("execution_context_identifiers") or [])
+                for t in traces
+            ],
+            [
+                ("command_execution", module.WARNING, "asset-off"),
+                ("command_execution", module.EXECUTED, "asset-web"),
+                ("command_execution", module.WARNING, "asset-db"),
+                ("complete", module.WARNING),
+            ],
+        )
+        self.assertEqual(
+            traces[0]["execution_message"],
+            "off-03: not scanned, no seen IP (target property seen_ip)",
+        )
+        self.assertEqual(
+            traces[1]["execution_message"],
+            "web.test (asset web-01): post-quantum ready (web.test:443)",
+        )
+        self.assertEqual(
+            traces[2]["execution_message"],
+            "192.0.2.2 (asset db-02): not post-quantum ready (192.0.2.2:443)",
+        )
+
+    def test_asset_outcomes(self):
+        by_asset = {
+            "": {"ready": ["manual.test:443"], "not_ready": [], "not_checked": []},
+            "asset-1": {
+                "ready": ["a.test:443"],
+                "not_ready": [],
+                "not_checked": ["a.test:8443"],
+            },
+            "asset-2": {"ready": [], "not_ready": [], "not_checked": ["b.test:443"]},
+        }
+        outcomes = module.asset_outcomes(
+            by_asset, TargetExtractionResult(targets=[], ip_to_asset_id_map={})
+        )
+        self.assertEqual(
+            [(o.resolution.asset_id, o.status, o.scanned) for o in outcomes],
+            [("asset-1", module.WARNING, True), ("asset-2", module.WARNING, False)],
+        )
+        self.assertEqual(
+            outcomes[0].describe(),
+            "a.test:443 (asset asset-1): post-quantum ready (a.test:443), "
+            "not checked, scan time limit reached (a.test:8443)",
+        )
+
+    def test_long_asset_trace_is_capped(self):
+        endpoints = [f"host-{i}.test:443" for i in range(50)]
+        outcome = module.AssetReadiness.of(
+            TargetResolution("host.test", "asset-1"),
+            {"ready": endpoints, "not_ready": [], "not_checked": []},
+        )
+        self.assertEqual(len(outcome.describe()), MAX_TRACE_MESSAGE_LENGTH)
+        self.assertEqual(outcome.status, module.EXECUTED)
 
     def test_unreachable_report_message(self):
         result = module.build_result(

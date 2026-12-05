@@ -1,5 +1,6 @@
 import json
 import time
+from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
@@ -23,8 +24,12 @@ from injector_common.inject_gone import abort_on_inject_gone
 from injector_common.outcomes import (
     ERROR,
     EXECUTED,
+    MAX_TRACE_MESSAGE_LENGTH,
+    NOT_SCANNED,
     WARNING,
+    TargetOutcome,
     send_skipped_asset_traces,
+    send_target_outcome_traces,
 )
 from injector_common.scan_budget import (
     SCAN_TIMEOUT_FIELD,
@@ -32,10 +37,13 @@ from injector_common.scan_budget import (
     resolve_scan_timeout,
     send_scan_time_limit_trace,
 )
-from injector_common.targets import Targets
+from injector_common.targets import TargetExtractionResult, TargetResolution, Targets
 
 # Deployment variable of the whole-run ceiling, named in the time limit traces.
 DEPLOYMENT_VARIABLE = "TLS_PQC_SCAN_TIMEOUT"
+
+ASSET_READY = "ready"
+ASSET_NOT_READY = "not_ready"
 
 
 def run_checks(
@@ -155,12 +163,85 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
     return {
         "message": message,
         "status": status,
+        "by_asset": by_asset,
         "outputs": {
             FINDINGS_FIELD: findings,
             PQC_READY_FIELD: ready,
             ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
         },
     }
+
+
+@dataclass
+class AssetReadiness(TargetOutcome):
+    """The outcome of one asset, reported in its asset-scoped trace: ready only
+    when every endpoint of the asset was checked and is post-quantum ready."""
+
+    ready: List[str] = field(default_factory=list)
+    not_ready: List[str] = field(default_factory=list)
+    not_checked: List[str] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, resolution: TargetResolution, entry: Dict) -> "AssetReadiness":
+        if not entry["ready"] and not entry["not_ready"]:
+            state = NOT_SCANNED
+        elif entry["not_ready"] or entry["not_checked"]:
+            state = ASSET_NOT_READY
+        else:
+            state = ASSET_READY
+        return cls(
+            resolution,
+            state,
+            ready=list(entry["ready"]),
+            not_ready=list(entry["not_ready"]),
+            not_checked=list(entry["not_checked"]),
+        )
+
+    @property
+    def status(self) -> str:
+        return EXECUTED if self.state == ASSET_READY else WARNING
+
+    def describe(self) -> str:
+        """E.g. 'web-01.example.com (asset web-01): post-quantum ready
+        (web-01.example.com:443), not post-quantum ready (web-01.example.com:8443)'."""
+        target = self.resolution.target
+        label = self.resolution.asset_label()
+        subject = f"{target} (asset {label})" if label else target
+        groups = [
+            ("post-quantum ready", self.ready),
+            ("not post-quantum ready", self.not_ready),
+            ("not checked, scan time limit reached", self.not_checked),
+        ]
+        details = ", ".join(
+            f"{name} ({', '.join(endpoints)})"
+            for name, endpoints in groups
+            if endpoints
+        )
+        text = f"{subject}: {details}"
+        if len(text) > MAX_TRACE_MESSAGE_LENGTH:
+            text = text[: MAX_TRACE_MESSAGE_LENGTH - 3] + "..."
+        return text
+
+
+def asset_outcomes(
+    by_asset: Dict[str, Dict], target_results: TargetExtractionResult
+) -> List[AssetReadiness]:
+    """One outcome per asset of the inventory. The endpoints of a manual target
+    are filed under no asset and get none."""
+    resolutions: Dict[str, TargetResolution] = {}
+    for resolution in Targets.resolutions_of(target_results):
+        if resolution.asset_id:
+            resolutions.setdefault(resolution.asset_id, resolution)
+    outcomes: List[AssetReadiness] = []
+    for asset_id, entry in by_asset.items():
+        if not asset_id:
+            continue
+        endpoints = entry["ready"] + entry["not_ready"] + entry["not_checked"]
+        resolution = resolutions.get(asset_id) or TargetResolution(
+            target=endpoints[0], asset_id=asset_id
+        )
+        outcomes.append(AssetReadiness.of(resolution, entry))
+    return outcomes
 
 
 class OpenAEVTlsPqc:
@@ -221,11 +302,15 @@ class OpenAEVTlsPqc:
             self.helper, msg_data.inject_id, limit, DEPLOYMENT_VARIABLE, start
         )
 
+        outcomes: List[AssetReadiness] = []
         try:
             result = run_checks(
                 endpoints,
                 probe_timeout=self.probe_timeout_for(msg_data),
                 deadline=start + limit.seconds,
+            )
+            outcomes = asset_outcomes(
+                result.get("by_asset") or {}, msg_data.target_results
             )
             status = result["status"]
             if status == EXECUTED and Targets.skipped_of(msg_data.target_results):
@@ -242,6 +327,7 @@ class OpenAEVTlsPqc:
                 "execution_message": "TLS check failed: " + str(err),
                 "execution_status": ERROR,
             }
+        send_target_outcome_traces(self.helper, msg_data.inject_id, outcomes, start)
         callback_data["execution_action"] = "complete"
         callback_data["execution_duration"] = int(time.time() - start)
         call_with_retry(

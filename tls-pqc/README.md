@@ -116,6 +116,11 @@ A post-quantum ready endpoint is not a problem, so it is never a finding (OpenAE
 per-asset inventory, ready and not ready alike, is the `by_asset` object of `action_output`, keyed by asset id (`""`
 for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_checked": [...]}}`.
 
+Each tested asset also gets one execution trace on that asset, `EXECUTED` when every endpoint of the asset was checked
+and is post-quantum ready, `WARNING` otherwise, e.g. `web.example.com (asset web-01): post-quantum ready
+(web.example.com:443)`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
+no asset trace.
+
 Kinds (`status`): `no hybrid key exchange`, `legacy protocol`, `no TLS 1.3`, `CA on P-256`,
 `key below transition floor`, `handshake failed`, `not checked`.
 
