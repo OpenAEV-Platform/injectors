@@ -95,7 +95,10 @@ class ContractTest(TestCase):
         self.assertEqual(
             [f["key"] for f in content["fields"]], ["query", "expectations"]
         )
-        self.assertEqual([o["field"] for o in content["outputs"]], ["hosts", "ports"])
+        self.assertEqual(
+            [o["field"] for o in content["outputs"]],
+            ["hosts", "ports", "tls_posture", "exposures", "tls_findings"],
+        )
 
 
 class DiscoveryTest(TestCase):

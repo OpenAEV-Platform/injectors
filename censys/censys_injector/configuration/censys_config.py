@@ -1,19 +1,40 @@
+from typing import Optional
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
 class CensysConfig(BaseSettings):
-    """Censys Search API credentials and settings."""
+    """Censys Platform API credentials and settings.
 
-    base_url: str = Field(
-        default="https://search.censys.io",
-        description="Base URL for the Censys Search API.",
+    ``api_token`` (CENSYS_API_TOKEN, a Platform API personal access token) is
+    the credential. ``api_id`` and ``api_secret`` (CENSYS_API_ID,
+    CENSYS_API_SECRET) reach the legacy Search API, which Censys is retiring:
+    a deprecated fallback used only when no token is set, kept one release.
+    """
+
+    api_token: Optional[SecretStr] = Field(
+        default=None,
+        description="Censys Platform API personal access token.",
     )
-    api_id: SecretStr = Field(
-        description="Censys Search API ID.",
+    organization_id: Optional[str] = Field(
+        default=None,
+        description="Censys organization id (optional): the searches bill the "
+        "organization's credits instead of the user's.",
     )
-    api_secret: SecretStr = Field(
-        description="Censys Search API secret.",
+    base_url: Optional[str] = Field(
+        default=None,
+        description="Base URL of the Censys API (default: "
+        "https://api.platform.censys.io, or https://search.censys.io for the "
+        "deprecated ID and secret).",
+    )
+    api_id: Optional[SecretStr] = Field(
+        default=None,
+        description="Deprecated: Censys Search API ID (legacy API).",
+    )
+    api_secret: Optional[SecretStr] = Field(
+        default=None,
+        description="Deprecated: Censys Search API secret (legacy API).",
     )
     per_page: int = Field(
         default=50,
@@ -21,6 +42,6 @@ class CensysConfig(BaseSettings):
     )
     max_pages: int = Field(
         default=10,
-        description="Maximum number of result pages to follow via the Censys "
-        "cursor before stopping (bounds API usage on broad queries).",
+        description="Maximum number of result pages to follow before stopping "
+        "(bounds API usage on broad queries).",
     )
