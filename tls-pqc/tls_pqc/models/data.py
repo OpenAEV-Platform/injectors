@@ -1,10 +1,3 @@
-from injector_common.constants import (
-    ASSETS_KEY_RABBITMQ,
-    TARGET_PROPERTY_SELECTOR_KEY,
-    TARGET_SELECTOR_KEY,
-)
-from injector_common.scan_budget import positive_int
-from injector_common.targets import TargetProperty, Targets
 from pyoaev.helpers import OpenAEVInjectorHelper
 from tls_pqc.contracts.tls_pqc_constants import (
     CONFIRMED_HOSTS_KEY,
@@ -15,6 +8,14 @@ from tls_pqc.contracts.tls_pqc_constants import (
 )
 from tls_pqc.helpers.endpoints import Endpoint, build_endpoints, parse_ports
 from tls_pqc.helpers.scope_guard import ScopeGuard
+
+from injector_common.constants import (
+    ASSETS_KEY_RABBITMQ,
+    TARGET_PROPERTY_SELECTOR_KEY,
+    TARGET_SELECTOR_KEY,
+)
+from injector_common.scan_budget import positive_int
+from injector_common.targets import TargetProperty, Targets
 
 
 class MessageData:

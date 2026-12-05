@@ -11,8 +11,9 @@ reported, never probed.
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from injector_common.scope import in_scope, is_ip, normalize_name, parse_domains
 from tls_pqc.helpers.endpoints import Endpoint
+
+from injector_common.scope import in_scope, is_ip, normalize_name, parse_domains
 
 
 def parse_hosts(value) -> List[str]:
