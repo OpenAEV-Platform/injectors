@@ -3,11 +3,6 @@ import time
 from typing import Dict
 
 import requests
-from injector_common.data_helpers import DataHelpers
-from injector_common.dump_config import intercept_dump_argument
-from injector_common.scope import in_scope, parse_domains
-from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
-
 from censys_injector.client.censys_client import CensysClient, CensysResult
 from censys_injector.configuration.config_loader import ConfigLoader
 from censys_injector.contracts_censys import (
@@ -21,6 +16,11 @@ from censys_injector.contracts_censys import (
 )
 from censys_injector.discovery import build_query, discover, host_names
 from censys_injector.tls_posture import assess
+from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+
+from injector_common.data_helpers import DataHelpers
+from injector_common.dump_config import intercept_dump_argument
+from injector_common.scope import in_scope, parse_domains
 
 ICON_PATH = "censys_injector/img/icon-censys.png"
 
