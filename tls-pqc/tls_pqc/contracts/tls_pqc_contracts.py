@@ -23,6 +23,7 @@ from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
     CONFIRMED_HOSTS_KEY,
     DEFAULT_PORTS,
+    EXPOSURES_FIELD,
     FINDINGS_FIELD,
     OUTPUT_LABELS,
     PORTS_KEY,
@@ -124,24 +125,34 @@ class TlsPqcContracts:
             ),
             mandatory=False,
         )
+        # A weak TLS posture is a vulnerability proven by a probe: one
+        # VULNERABILITY expectation per target, selected by default, scored by
+        # the injector's exposures output (success = not vulnerable).
+        expectation_items = [
+            Expectation(
+                expectation_type=ExpectationType.vulnerability,
+                expectation_name="Post-quantum ready",
+                expectation_description=(
+                    "Not vulnerable when every endpoint of the target "
+                    "negotiates the hybrid key exchange X25519MLKEM768 and "
+                    "accepts no protocol older than TLS 1.2. Certificate "
+                    "findings (keys below RSA 3072, CA on ECDSA P-256) are "
+                    "medium findings and do not fail it."
+                ),
+                expectation_score=100,
+                expectation_expectation_group=False,
+                # No expected platform type: pyoaev has no vulnerability
+                # scanner type yet, and the injector itself scores the result.
+                expectation_is_predefined=True,
+            ),
+        ]
         expectations = ContractExpectations(
             key="expectations",
             label="Expectations",
             mandatory=False,
             cardinality=ContractCardinality.Multiple,
-            availableExpectations=[
-                Expectation(
-                    expectation_type=ExpectationType.manual,
-                    expectation_name="Post-quantum ready",
-                    expectation_description=(
-                        "Every endpoint negotiates the hybrid key exchange "
-                        "X25519MLKEM768, accepts no protocol older than TLS 1.2 "
-                        "and sends no CA certificate on an ECDSA P-256 key."
-                    ),
-                    expectation_score=100,
-                    expectation_expectation_group=False,
-                ),
-            ],
+            availableExpectations=expectation_items,
+            predefinedExpectations=expectation_items,
         )
         return [
             target_selector,
@@ -167,6 +178,16 @@ class TlsPqcContracts:
             isFindingCompatible=True,
             labels=OUTPUT_LABELS,
         )
+        # Exposures (classical-only key exchange, protocol older than TLS 1.2)
+        # as CVE items {id, host, severity, asset_id}: OpenAEV makes them high
+        # findings and fails the VULNERABILITY expectation of their asset.
+        exposures = ContractOutputElement(
+            type=ContractOutputType.CVE,
+            field=EXPOSURES_FIELD,
+            isMultiple=True,
+            isFindingCompatible=True,
+            labels=OUTPUT_LABELS,
+        )
         pqc_ready = ContractOutputElement(
             type=ContractOutputType.Text,
             field=PQC_READY_FIELD,
@@ -183,7 +204,7 @@ class TlsPqcContracts:
         )
         return (
             ContractBuilder()
-            .add_outputs([findings, pqc_ready, action_output])
+            .add_outputs([findings, exposures, pqc_ready, action_output])
             .build_outputs()
         )
 

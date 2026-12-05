@@ -162,6 +162,16 @@ target_property_choices_dict = {
 
 class Targets:
     @staticmethod
+    def selector_value(value) -> str:
+        """The target selector as a string. A select field may be stored as a
+        one-element list (['assets'], the shape of its defaultValue) by a client
+        that writes the inject content directly; every comparison below expects
+        the string, so a list would fall through to 'No targets provided'."""
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if len(value) == 1 else ""
+        return value
+
+    @staticmethod
     def _build_target_meta(asset: Dict) -> TargetMeta:
         meta = {}
         if asset_id := asset.get("asset_id"):

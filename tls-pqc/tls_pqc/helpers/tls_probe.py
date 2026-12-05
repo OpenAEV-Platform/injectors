@@ -57,6 +57,9 @@ KIND_CA_ON_P256 = "CA on P-256"
 KIND_KEY_BELOW_FLOOR = "key below transition floor"
 KIND_NOT_CHECKED = "not checked"
 KIND_READY = "post-quantum ready"
+# The kinds that fail the VULNERABILITY expectation (high severity); every other
+# problem stays a finding (medium severity) without failing it.
+EXPOSURE_KINDS = (KIND_HYBRID_MISSING, KIND_LEGACY_PROTOCOL)
 
 
 @dataclass
@@ -103,6 +106,18 @@ class EndpointReport:
         """One line per finding, worded the same way on every run so a retest
         compares line for line. An endpoint that passes gets one 'ready' line."""
         return [line for _, line in self.classified_findings()]
+
+    def exposures(self) -> List[Tuple[str, str]]:
+        """The problems that make the endpoint vulnerable today, as (kind, line):
+        a classical-only key exchange (harvest now, decrypt later) or a protocol
+        older than TLS 1.2 accepted. Certificate findings (key below the
+        transition floor, CA on P-256) are migration debt, never an exposure.
+        An endpoint that was not reached has no verdict and no exposure."""
+        if not self.reachable:
+            return []
+        return [
+            (k, line) for k, line in self.classified_findings() if k in EXPOSURE_KINDS
+        ]
 
     def problems(self) -> List[Tuple[str, str]]:
         """The findings that are problems, as (kind, line): every finding but the
