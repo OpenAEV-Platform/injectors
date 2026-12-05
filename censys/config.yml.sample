@@ -10,7 +10,11 @@ injector:
   log_level: 'error'
 
 censys:
-  api_id: 'ChangeMe'
-  api_secret: 'ChangeMe'
+  # Censys Platform API personal access token
+  api_token: 'ChangeMe'
+  # organization_id: 'ChangeMe'
+  # Deprecated (legacy Search API, one release): used only without api_token
+  # api_id: 'ChangeMe'
+  # api_secret: 'ChangeMe'
   # per_page: 50
   # max_pages: 10

@@ -19,11 +19,24 @@ IN_SCOPE_TAG = "pqc-scope:in-scope"
 TO_CONFIRM_TAG = "pqc-scope:to-confirm"
 
 
-def build_query(domains: List[str], organization: Optional[str] = None) -> str:
+def build_query(
+    domains: List[str], organization: Optional[str] = None, platform: bool = False
+) -> str:
     """The Censys host search query of a domain discovery: the hosts whose DNS
     names or certificate names carry a seed domain, or whose certificate names
-    the organization when one is given."""
+    the organization when one is given. ``platform`` writes the CenQL of the
+    Platform API (``host.`` prefix, ``services.cert``), else the legacy
+    Search API v2 syntax."""
     clauses: List[str] = []
+    if platform:
+        for domain in domains:
+            clauses.append(f'host.dns.names: "{domain}"')
+            clauses.append(f'host.dns.reverse_dns.names: "{domain}"')
+            clauses.append(f'host.services.cert.names: "{domain}"')
+        if organization and organization.strip():
+            org = organization.strip().replace('"', "")
+            clauses.append(f'host.services.cert.parsed.subject.organization: "{org}"')
+        return " or ".join(clauses)
     for domain in domains:
         clauses.append(f'dns.names: "{domain}"')
         clauses.append(f'dns.reverse_dns.names: "{domain}"')
@@ -45,9 +58,19 @@ def _is_ip(value: Optional[str]) -> bool:
 
 
 def _leaf_data(service: Dict) -> Dict:
+    """The leaf certificate data of a service: the legacy Search API
+    ``tls.certificates.leaf_data``, or the Platform API ``cert`` (its ``names``
+    and ``parsed.subject``)."""
     tls = service.get("tls") or {}
     certificates = tls.get("certificates") or {}
-    return certificates.get("leaf_data") or {}
+    legacy = certificates.get("leaf_data")
+    if legacy:
+        return legacy
+    cert = service.get("cert") or {}
+    if not cert:
+        return {}
+    parsed = cert.get("parsed") or {}
+    return {"names": cert.get("names") or [], "subject": parsed.get("subject") or {}}
 
 
 def host_names(hit: Dict) -> List[str]:
@@ -79,6 +102,10 @@ def certificate_entries(hit: Dict) -> List[Dict]:
     entries: List[Dict] = []
     for service in hit.get("services") or []:
         tls = service.get("tls") or {}
+        platform_cert = service.get("cert") or {}
+        if platform_cert:
+            entries.append(_platform_certificate_entry(hit, service, platform_cert))
+            continue
         leaf = _leaf_data(service)
         fingerprint = service.get("certificate") or (tls.get("certificates") or {}).get(
             "leaf_fp_sha_256"
@@ -108,6 +135,38 @@ def certificate_entries(hit: Dict) -> List[Dict]:
             entry["names"] = [normalize_name(n) for n in leaf["names"]]
         entries.append(entry)
     return entries
+
+
+def _platform_certificate_entry(hit: Dict, service: Dict, cert: Dict) -> Dict:
+    """The certificate entry of a Platform API service ``cert`` record."""
+    parsed = cert.get("parsed") or {}
+    entry: Dict = {"ip": hit.get("ip"), "port": service.get("port")}
+    if cert.get("fingerprint_sha256"):
+        entry["fingerprint_sha256"] = cert["fingerprint_sha256"]
+    signature = (parsed.get("signature") or {}).get("signature_algorithm") or {}
+    if signature.get("name"):
+        entry["signature_algorithm"] = signature["name"]
+    info = parsed.get("subject_key_info") or {}
+    algorithm = (info.get("key_algorithm") or {}).get("name")
+    if algorithm:
+        entry["key_algorithm"] = algorithm
+    size = (info.get("rsa") or {}).get("length") or (info.get("ecdsa") or {}).get(
+        "length"
+    )
+    if size:
+        entry["key_size"] = size
+    if parsed.get("issuer_dn"):
+        entry["issuer"] = parsed["issuer_dn"]
+    versions = [
+        v.get("version")
+        for v in (service.get("tls") or {}).get("versions") or []
+        if isinstance(v, dict) and v.get("version")
+    ]
+    if versions:
+        entry["tls_version"] = "/".join(versions)
+    if cert.get("names"):
+        entry["names"] = [normalize_name(n) for n in cert["names"]]
+    return entry
 
 
 def _asset(name: str, ips: List[str], tag: str, origin: str) -> Dict:

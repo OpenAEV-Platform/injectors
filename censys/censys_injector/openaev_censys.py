@@ -3,6 +3,11 @@ import time
 from typing import Dict
 
 import requests
+from injector_common.data_helpers import DataHelpers
+from injector_common.dump_config import intercept_dump_argument
+from injector_common.scope import in_scope, parse_domains
+from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+
 from censys_injector.client.censys_client import CensysClient, CensysResult
 from censys_injector.configuration.config_loader import ConfigLoader
 from censys_injector.contracts_censys import (
@@ -14,12 +19,8 @@ from censys_injector.contracts_censys import (
     HOST_SEARCH_CONTRACT,
     ORGANIZATION_KEY,
 )
-from censys_injector.discovery import build_query, discover
-from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
-
-from injector_common.data_helpers import DataHelpers
-from injector_common.dump_config import intercept_dump_argument
-from injector_common.scope import parse_domains
+from censys_injector.discovery import build_query, discover, host_names
+from censys_injector.tls_posture import assess
 
 ICON_PATH = "censys_injector/img/icon-censys.png"
 
@@ -32,12 +33,38 @@ def is_checked(value) -> bool:
     return bool(value)
 
 
+def add_tls_outputs(result: CensysResult, records) -> CensysResult:
+    """Add the TLS posture per service (Platform API records) to a result:
+    ``tls_posture`` lines, ``exposures`` (high, fail the VULNERABILITY
+    expectation) and ``tls_findings`` (medium, never a fail)."""
+    tls = assess(records)
+    result.outputs.update(tls)
+    if tls["tls_posture"]:
+        result.message += (
+            f"; TLS posture of {len(tls['tls_posture'])} service(s): "
+            f"{len(tls['exposures'])} exposure(s) (classical-only key exchange "
+            f"or TLS < 1.2), {len(tls['tls_findings'])} medium finding(s)"
+        )
+    return result
+
+
+def run_host_search(client: CensysClient, query: str) -> CensysResult:
+    result = client.search_hosts(query)
+    if result.success:
+        add_tls_outputs(result, result.records)
+    return result
+
+
 def run_domain_discovery(client: CensysClient, content: Dict) -> CensysResult:
     """Search the hosts of the seed domain(s), split them by scope and return
     the outputs. ``found_assets`` is sent only when Auto-Create assets is ticked,
     as on Shodan Domain Discovery: the platform creates every asset it gets."""
     domains = parse_domains(content.get(DOMAIN_KEY))
-    query = build_query(domains, content.get(ORGANIZATION_KEY))
+    query = build_query(
+        domains,
+        content.get(ORGANIZATION_KEY),
+        platform=getattr(client, "platform", False) is True,
+    )
     try:
         hits = client.search_host_hits(query)
     except requests.RequestException as exc:
@@ -61,7 +88,30 @@ def run_domain_discovery(client: CensysClient, content: Dict) -> CensysResult:
             message += " (out-of-scope hosts not created)"
     else:
         message += "; Auto-Create assets off, no asset created"
-    return CensysResult(True, message, outputs)
+    scoped = [
+        hit for hit in hits if any(in_scope(name, domains) for name in host_names(hit))
+    ]
+    return add_tls_outputs(CensysResult(True, message, outputs), scoped)
+
+
+def _secret(value) -> str:
+    return value.get_secret_value() if value is not None else ""
+
+
+def build_client(censys_conf, logger=None) -> CensysClient:
+    """The Platform API client from CENSYS_API_TOKEN (and the optional
+    CENSYS_ORGANIZATION_ID); the legacy ID and secret only when no token is
+    set (deprecated, one release)."""
+    return CensysClient(
+        api_token=_secret(censys_conf.api_token),
+        organization_id=censys_conf.organization_id,
+        base_url=censys_conf.base_url,
+        per_page=censys_conf.per_page,
+        max_pages=censys_conf.max_pages,
+        logger=logger,
+        api_id=_secret(censys_conf.api_id),
+        api_secret=_secret(censys_conf.api_secret),
+    )
 
 
 class OpenAEVCensys:
@@ -74,14 +124,8 @@ class OpenAEVCensys:
         with open(ICON_PATH, "rb") as icon_file:
             icon_bytes = icon_file.read()
         self.helper = OpenAEVInjectorHelper(self.config, icon_bytes)
-        censys_conf = self.config_loader.censys
-        self.client = CensysClient(
-            api_id=censys_conf.api_id.get_secret_value(),
-            api_secret=censys_conf.api_secret.get_secret_value(),
-            base_url=censys_conf.base_url,
-            per_page=censys_conf.per_page,
-            max_pages=censys_conf.max_pages,
-            logger=self.helper.injector_logger,
+        self.client = build_client(
+            self.config_loader.censys, self.helper.injector_logger
         )
 
     def process_message(self, data: Dict) -> None:
@@ -101,7 +145,7 @@ class OpenAEVCensys:
             if contract_id == DOMAIN_DISCOVERY_CONTRACT:
                 result = run_domain_discovery(self.client, content)
             elif contract_id == HOST_SEARCH_CONTRACT:
-                result = self.client.search_hosts(query)
+                result = run_host_search(self.client, query)
             elif contract_id == CERT_SEARCH_CONTRACT:
                 result = self.client.search_certificates(query)
             else:

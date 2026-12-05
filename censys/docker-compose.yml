@@ -9,6 +9,7 @@ services:
       - INJECTOR_ID=${INJECTOR_ID}
       - INJECTOR_NAME=${INJECTOR_NAME}
       - INJECTOR_LOG_LEVEL=${INJECTOR_LOG_LEVEL}
-      - CENSYS_API_ID=${CENSYS_API_ID}
-      - CENSYS_API_SECRET=${CENSYS_API_SECRET}
+      - CENSYS_API_TOKEN=${CENSYS_API_TOKEN}
+      # optional: bill the searches to a Censys organization
+      # - CENSYS_ORGANIZATION_ID=${CENSYS_ORGANIZATION_ID}
     restart: always

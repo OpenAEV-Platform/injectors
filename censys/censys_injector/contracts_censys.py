@@ -52,7 +52,13 @@ class CensysContracts:
             Expectation(
                 expectation_type=ExpectationType.vulnerability,
                 expectation_name="Not vulnerable",
-                expectation_description="",
+                expectation_description=(
+                    "Not vulnerable when no TLS service of the target uses a "
+                    "classical-only key exchange or answers a protocol older "
+                    "than TLS 1.2 (same rules as the TLS and post-quantum "
+                    "readiness check). Leaf keys below RSA 3072 are medium "
+                    "findings and do not fail it."
+                ),
                 expectation_score=100,
                 expectation_expectation_group=False,
                 expectation_is_predefined=True,
@@ -88,6 +94,8 @@ class CensysContracts:
             labels=["censys", "certificate"],
         )
 
+        tls_outputs = CensysContracts.tls_outputs(["censys", "tls"])
+
         base_fields = ContractBuilder().add_fields([query, expectations]).build_fields()
 
         host_contract = Contract(
@@ -99,7 +107,7 @@ class CensysContracts:
             },
             fields=base_fields,
             outputs=ContractBuilder()
-            .add_outputs([output_hosts, output_ports])
+            .add_outputs([output_hosts, output_ports] + tls_outputs)
             .build_outputs(),
             manual=False,
             domains=[SecurityDomains.NETWORK.value],
@@ -174,9 +182,38 @@ class CensysContracts:
         return [domain, organization, auto_create, create_out_of_scope, expectations]
 
     @staticmethod
+    def tls_outputs(labels) -> list:
+        """The TLS posture per service (Platform API): one text line per
+        service, the exposures as CVE-shaped items (high, fail the
+        VULNERABILITY expectation of their asset) and the medium findings."""
+        return [
+            ContractOutputElement(
+                type=ContractOutputType.Text,
+                field="tls_posture",
+                isMultiple=True,
+                isFindingCompatible=False,
+                labels=labels,
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.CVE,
+                field="exposures",
+                isMultiple=True,
+                isFindingCompatible=True,
+                labels=labels,
+            ),
+            ContractOutputElement(
+                type=ContractOutputType.Vulnerability,
+                field="tls_findings",
+                isMultiple=True,
+                isFindingCompatible=True,
+                labels=labels,
+            ),
+        ]
+
+    @staticmethod
     def domain_discovery_outputs() -> list:
         labels = ["censys", "discovery"]
-        return [
+        return CensysContracts.tls_outputs(labels) + [
             # Same output as Shodan Domain Discovery: OpenAEV creates the
             # endpoints when the inject ticks Auto-Create assets.
             ContractOutputElement(
