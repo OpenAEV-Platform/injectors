@@ -13,6 +13,16 @@ CONFIRMED_HOSTS_KEY = "confirmed_out_of_scope_hosts"
 # -- OUTPUT FIELDS --
 FINDINGS_FIELD = "findings"
 PQC_READY_FIELD = "pqc_ready_endpoints"
+# Exposures as CVE-shaped items {id, host, severity, asset_id}: OpenAEV matches
+# the VULNERABILITY expectation per asset on this output (an asset with an item
+# is vulnerable, an asset without one is not).
+EXPOSURES_FIELD = "exposures"
+EXPOSURE_IDS = {
+    "no hybrid key exchange": "TLS-PQC-CLASSICAL-KEY-EXCHANGE",
+    "legacy protocol": "TLS-PQC-LEGACY-PROTOCOL",
+}
+SEVERITY_HIGH = "high"
+SEVERITY_MEDIUM = "medium"
 ACTION_OUTPUT_FIELD = "action_output"
 OUTPUT_LABELS = ["tls", "pqc"]
 

@@ -7,8 +7,12 @@ from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 from tls_pqc.configuration.config_loader import ConfigLoader
 from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
+    EXPOSURE_IDS,
+    EXPOSURES_FIELD,
     FINDINGS_FIELD,
     PQC_READY_FIELD,
+    SEVERITY_HIGH,
+    SEVERITY_MEDIUM,
 )
 from tls_pqc.helpers.endpoints import Endpoint
 from tls_pqc.helpers.tls_probe import (
@@ -74,18 +78,41 @@ def run_checks(
 
 
 def finding_entry(
-    asset_id: Optional[str], host: str, kind: str, line: str, details: str
+    asset_id: Optional[str],
+    host: str,
+    kind: str,
+    line: str,
+    details: str,
+    severity: str = SEVERITY_MEDIUM,
 ) -> Dict:
     """One vulnerability output entry. OpenAEV attaches the finding to the
     asset named by asset_id (FindingCapableOutputProcessor.toFindingLocations),
     the unknown location when there is none (a manual target). The finding value
-    is 'name [status]'; the bracketed status is left out of its identity."""
+    is 'name [status]'; the bracketed status is left out of its identity.
+    These findings are migration debt (certificate keys, CA on P-256, TLS 1.3
+    missing, an endpoint not reached or not checked): they never fail the
+    VULNERABILITY expectation."""
     return {
         "asset_id": asset_id,
         "host": host,
         "name": line,
         "status": kind,
+        "severity": severity,
         "details": details,
+    }
+
+
+def exposure_entry(asset_id: Optional[str], host: str, kind: str) -> Dict:
+    """One exposure output entry, CVE-shaped {id, host, severity, asset_id}:
+    OpenAEV turns it into a high finding on the asset and fails the asset's
+    VULNERABILITY expectation (InjectExpectationService
+    .matchesVulnerabilityExpectations attributes it by asset_id). An asset with
+    no exposure entry is scored not vulnerable."""
+    return {
+        "id": EXPOSURE_IDS[kind],
+        "host": host,
+        "severity": SEVERITY_HIGH,
+        "asset_id": asset_id,
     }
 
 
@@ -95,6 +122,7 @@ def endpoint_label(endpoint: Endpoint) -> str:
 
 def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> dict:
     findings: List[Dict] = []
+    exposures: List[Dict] = []
     ready: List[str] = []
     # The inventory per asset: every endpoint checked, ready or not. A ready
     # endpoint is no problem, so it is never a finding: OpenAEV findings have no
@@ -103,7 +131,14 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
 
     def inventory(asset_id: Optional[str], endpoint: str, state: str) -> None:
         entry = by_asset.setdefault(
-            asset_id or "", {"ready": [], "not_ready": [], "not_checked": []}
+            asset_id or "",
+            {
+                "ready": [],
+                "not_ready": [],
+                "not_checked": [],
+                "vulnerable": [],
+                "unreachable": [],
+            },
         )
         entry[state].append(endpoint)
 
@@ -120,7 +155,33 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
             f"group {report.negotiated_group or 'none'}, "
             f"accepted {', '.join(report.accepted_versions) or 'none'}"
         )
+        chain = ", ".join(
+            f"{c.public_key_algorithm} {c.public_key_size or '?'}"
+            for c in report.certificates
+        )
+        by_asset[report.asset_id or ""].setdefault("details", []).append(
+            f"{report.endpoint} {report.negotiated_version or 'no TLS'}, "
+            f"group {report.negotiated_group or 'none'}, "
+            f"chain {chain or 'none'}"
+        )
+        if not report.reachable:
+            inventory(report.asset_id, report.endpoint, "unreachable")
+        exposed = report.exposures()
+        if exposed:
+            inventory(report.asset_id, report.endpoint, "vulnerable")
+        exposed_kinds = set()
+        for kind, _line in exposed:
+            # One exposure per endpoint and kind (a host with two legacy
+            # protocols is one legacy protocol exposure).
+            if kind in exposed_kinds:
+                continue
+            exposed_kinds.add(kind)
+            exposures.append(exposure_entry(report.asset_id, report.endpoint, kind))
+        exposure_lines = {line for _, line in exposed}
         for kind, line in report.problems():
+            if line in exposure_lines:
+                # Reported once, as a high exposure (CVE output), never twice.
+                continue
             findings.append(
                 finding_entry(report.asset_id, report.host, kind, line, details)
             )
@@ -145,9 +206,11 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
     else:
         status = EXECUTED
 
+    vulnerable_endpoints = sum(len(e["vulnerable"]) for e in by_asset.values())
     message = (
         f"TLS and post-quantum readiness: {len(reports)} endpoint(s) checked, "
-        f"{len(ready)} post-quantum ready, {len(findings)} finding(s)"
+        f"{len(ready)} post-quantum ready, {vulnerable_endpoints} vulnerable, "
+        f"{len(findings) + len(exposures)} finding(s)"
     )
     if not_checked:
         message += f", {len(not_checked)} not checked (scan time limit reached)"
@@ -166,6 +229,7 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
         "by_asset": by_asset,
         "outputs": {
             FINDINGS_FIELD: findings,
+            EXPOSURES_FIELD: exposures,
             PQC_READY_FIELD: ready,
             ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
         },
@@ -180,6 +244,13 @@ class AssetReadiness(TargetOutcome):
     ready: List[str] = field(default_factory=list)
     not_ready: List[str] = field(default_factory=list)
     not_checked: List[str] = field(default_factory=list)
+    # Endpoints with an exposure (classical-only key exchange or a protocol
+    # older than TLS 1.2): the asset's VULNERABILITY expectation fails.
+    vulnerable: List[str] = field(default_factory=list)
+    # Endpoints whose handshake failed: no verdict for them.
+    unreachable: List[str] = field(default_factory=list)
+    # Per endpoint: negotiated protocol, key exchange group, chain keys.
+    details: List[str] = field(default_factory=list)
 
     @classmethod
     def of(cls, resolution: TargetResolution, entry: Dict) -> "AssetReadiness":
@@ -195,6 +266,9 @@ class AssetReadiness(TargetOutcome):
             ready=list(entry["ready"]),
             not_ready=list(entry["not_ready"]),
             not_checked=list(entry["not_checked"]),
+            vulnerable=list(entry.get("vulnerable") or []),
+            unreachable=list(entry.get("unreachable") or []),
+            details=list(entry.get("details") or []),
         )
 
     @property
@@ -217,6 +291,16 @@ class AssetReadiness(TargetOutcome):
             for name, endpoints in groups
             if endpoints
         )
+        if self.state != NOT_SCANNED:
+            if self.vulnerable:
+                verdict = f"vulnerable ({', '.join(self.vulnerable)})"
+            elif self.unreachable and not self.ready:
+                verdict = "not assessed (TLS handshake failed)"
+            else:
+                verdict = "not vulnerable"
+            details = f"{details}; verdict: {verdict}"
+        if self.details:
+            details = f"{details}; {'; '.join(self.details)}"
         text = f"{subject}: {details}"
         if len(text) > MAX_TRACE_MESSAGE_LENGTH:
             text = text[: MAX_TRACE_MESSAGE_LENGTH - 3] + "..."

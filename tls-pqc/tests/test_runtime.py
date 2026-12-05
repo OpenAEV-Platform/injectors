@@ -251,11 +251,16 @@ class TestProcessMessage(unittest.TestCase):
         )
         self.assertEqual(
             traces[1]["execution_message"],
-            "web.test (asset web-01): post-quantum ready (web.test:443)",
+            "web.test (asset web-01): post-quantum ready (web.test:443); "
+            "verdict: not vulnerable; web.test:443 TLSv1.3, "
+            "group X25519MLKEM768, chain none",
         )
-        self.assertEqual(
+        self.assertTrue(
+            traces[2]["execution_message"].startswith(
+                "192.0.2.2 (asset db-02): not post-quantum ready (192.0.2.2:443); "
+                "verdict: not assessed (TLS handshake failed); 192.0.2.2:443 "
+            ),
             traces[2]["execution_message"],
-            "192.0.2.2 (asset db-02): not post-quantum ready (192.0.2.2:443)",
         )
 
     def test_asset_outcomes(self):
@@ -278,7 +283,8 @@ class TestProcessMessage(unittest.TestCase):
         self.assertEqual(
             outcomes[0].describe(),
             "a.test:443 (asset asset-1): post-quantum ready (a.test:443), "
-            "not checked, scan time limit reached (a.test:8443)",
+            "not checked, scan time limit reached (a.test:8443); "
+            "verdict: not vulnerable",
         )
 
     def test_long_asset_trace_is_capped(self):

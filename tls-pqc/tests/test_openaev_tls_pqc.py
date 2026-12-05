@@ -2,7 +2,9 @@ import json
 import unittest
 
 import tls_pqc.openaev_tls_pqc as module
+from pyoaev.contracts.contract_config import ExpectationType
 from tls_pqc.contracts.tls_pqc_contracts import TlsPqcContracts
+from tls_pqc.helpers.certificate_analyzer import CertificateInfo
 from tls_pqc.helpers.endpoints import Endpoint
 from tls_pqc.helpers.tls_probe import EndpointReport
 
@@ -18,6 +20,19 @@ def report(host, ready):
         r.negotiated_group = "X25519"
         r.accepted_versions = ["TLSv1.2", "TLSv1.3"]
     return r
+
+
+def cert(algorithm, size, is_ca=False, ca_on_p256=False):
+    fields = {f: None for f in CertificateInfo.__dataclass_fields__}
+    fields.update(
+        subject="CN=test",
+        is_ca=is_ca,
+        public_key_algorithm=algorithm,
+        public_key_size=size,
+        ca_on_p256=ca_on_p256,
+        below_transition_size=algorithm == "RSA" and size < 3072,
+    )
+    return CertificateInfo(**fields)
 
 
 class TestRunChecks(unittest.TestCase):
@@ -48,30 +63,30 @@ class TestRunChecks(unittest.TestCase):
         self.assertEqual(result["status"], module.EXECUTED)
         outputs = result["outputs"]
         self.assertEqual(outputs["pqc_ready_endpoints"], ["ready.test:443"])
-        self.assertEqual(len(outputs["findings"]), 1)
-        finding = outputs["findings"][0]
-        self.assertEqual(finding["asset_id"], "asset-1")
-        self.assertEqual(finding["host"], "192.0.2.1")
-        self.assertEqual(finding["status"], "no hybrid key exchange")
-        self.assertIn("not negotiated", finding["name"])
-        self.assertIn("group X25519", finding["details"])
+        # The classical-only key exchange is an exposure (high, CVE output),
+        # never also a vulnerability finding.
+        self.assertEqual(outputs["findings"], [])
+        self.assertEqual(
+            outputs["exposures"],
+            [
+                {
+                    "id": "TLS-PQC-CLASSICAL-KEY-EXCHANGE",
+                    "host": "192.0.2.1:443",
+                    "severity": "high",
+                    "asset_id": "asset-1",
+                }
+            ],
+        )
         full = json.loads(outputs["action_output"])
         self.assertEqual(len(full["endpoints"]), 2)
-        self.assertEqual(
-            full["by_asset"],
-            {
-                "": {"ready": ["ready.test:443"], "not_ready": [], "not_checked": []},
-                "asset-1": {
-                    "ready": [],
-                    "not_ready": ["192.0.2.1:443"],
-                    "not_checked": [],
-                },
-            },
-        )
+        asset = full["by_asset"]["asset-1"]
+        self.assertEqual(asset["not_ready"], ["192.0.2.1:443"])
+        self.assertEqual(asset["vulnerable"], ["192.0.2.1:443"])
+        self.assertEqual(full["by_asset"][""]["vulnerable"], [])
         self.assertEqual(
             result["message"],
             "TLS and post-quantum readiness: 2 endpoint(s) checked, "
-            "1 post-quantum ready, 1 finding(s)",
+            "1 post-quantum ready, 1 vulnerable, 1 finding(s)",
         )
 
     def test_deadline_leaves_endpoints_not_checked(self):
@@ -90,6 +105,7 @@ class TestRunChecks(unittest.TestCase):
                 "host": "b.test",
                 "name": "b.test:443: not checked (scan time limit reached)",
                 "status": "not checked",
+                "severity": "medium",
                 "details": "",
             },
             result["outputs"]["findings"],
@@ -114,6 +130,70 @@ class TestRunChecks(unittest.TestCase):
     def test_nothing_reachable_is_an_error(self):
         result = module.build_result([EndpointReport("x.test", 443)], [])
         self.assertEqual(result["status"], module.ERROR)
+        # Not reached: no verdict, so no exposure.
+        self.assertEqual(result["outputs"]["exposures"], [])
+
+    def test_exposures_output_is_a_finding_compatible_cve(self):
+        outputs = TlsPqcContracts.build_outputs()
+        exposures = [o for o in outputs if o.field == "exposures"][0]
+        self.assertEqual(exposures.type, "cve")
+        self.assertTrue(exposures.isFindingCompatible)
+
+
+class TestVerdict(unittest.TestCase):
+    def test_hybrid_kex_with_rsa_2048_is_not_vulnerable_with_a_medium_finding(self):
+        r = report("192.0.2.5", ready=True)
+        r.asset_id = "asset-5"
+        r.certificates = [cert("RSA", 2048)]
+        outputs = module.build_result([r], [])["outputs"]
+        self.assertEqual(outputs["exposures"], [])
+        self.assertEqual(len(outputs["findings"]), 1)
+        finding = outputs["findings"][0]
+        self.assertEqual(finding["status"], "key below transition floor")
+        self.assertEqual(finding["severity"], "medium")
+        self.assertEqual(finding["asset_id"], "asset-5")
+
+    def test_classical_only_kex_is_vulnerable_high(self):
+        r = report("192.0.2.6", ready=False)
+        r.asset_id = "asset-6"
+        outputs = module.build_result([r], [])["outputs"]
+        self.assertEqual(len(outputs["exposures"]), 1)
+        self.assertEqual(
+            outputs["exposures"][0]["id"], "TLS-PQC-CLASSICAL-KEY-EXCHANGE"
+        )
+        self.assertEqual(outputs["exposures"][0]["severity"], "high")
+
+    def test_tls_1_0_accepted_is_vulnerable_even_with_hybrid_kex(self):
+        r = report("192.0.2.7", ready=True)
+        r.asset_id = "asset-7"
+        r.accepted_versions = ["TLSv1.0", "TLSv1.1", "TLSv1.3"]
+        outputs = module.build_result([r], [])["outputs"]
+        # Two legacy versions are one legacy protocol exposure.
+        self.assertEqual(
+            [e["id"] for e in outputs["exposures"]], ["TLS-PQC-LEGACY-PROTOCOL"]
+        )
+        # The legacy lines are reported as the exposure, never as findings.
+        self.assertEqual(outputs["findings"], [])
+
+    def test_ca_on_p256_does_not_fail_the_expectation(self):
+        r = report("192.0.2.8", ready=True)
+        r.asset_id = "asset-8"
+        r.certificates = [cert("EC", 256, is_ca=True, ca_on_p256=True)]
+        outputs = module.build_result([r], [])["outputs"]
+        self.assertEqual(outputs["exposures"], [])
+        self.assertIn("CA on P-256", [f["status"] for f in outputs["findings"]])
+
+
+class TestExpectation(unittest.TestCase):
+    def test_vulnerability_expectation_by_default_and_no_manual(self):
+        fields = TlsPqcContracts.build_fields()
+        expectations = [f for f in fields if f.key == "expectations"][0]
+        available = expectations.availableExpectations
+        self.assertEqual(
+            [e.expectation_type for e in available], [ExpectationType.vulnerability]
+        )
+        self.assertEqual(expectations.predefinedExpectations, available)
+        self.assertTrue(available[0].expectation_is_predefined)
 
 
 class TestContracts(unittest.TestCase):

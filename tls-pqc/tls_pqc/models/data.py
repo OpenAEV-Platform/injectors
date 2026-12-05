@@ -26,7 +26,7 @@ class MessageData:
         ]
 
         content = data["injection"]["inject_content"]
-        self.selector_key = content[TARGET_SELECTOR_KEY]
+        self.selector_key = Targets.selector_value(content[TARGET_SELECTOR_KEY])
         # The contract shows the property selector for assets and asset groups
         # only: a manual target list carries no such field, so default it.
         self.selector_property = content.get(

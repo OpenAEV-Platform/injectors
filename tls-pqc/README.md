@@ -101,7 +101,7 @@ poetry run python -m tls_pqc.openaev_tls_pqc
 | Timeout per handshake         | Seconds; empty takes the deployment default.                                                      |
 | Scope domains                 | Optional, comma-separated. When set, only these domains and their subdomains are probed (scope guard below). Empty: every target is probed. |
 | Out-of-scope hosts confirmed  | Optional, comma-separated host names or IPs the user confirmed: probed even outside the scope domains. |
-| Expectations                  | "Post-quantum ready", a manual expectation validated from the findings.                           |
+| Expectations                  | "Post-quantum ready", a VULNERABILITY expectation selected by default and scored per target by the injector (see Verdict). |
 
 ## Scope guard
 
@@ -116,11 +116,28 @@ This pairs with the Censys domain discovery contract: the assets it creates carr
 scope domains repeat the seed, so an asset from another source (Shodan Domain Discovery tags `source:shodan.io` only)
 or a mistagged one is still not probed outside the seed domain.
 
+## Verdict
+
+A weak TLS posture is a vulnerability proven by a probe, so the contract scores it with a VULNERABILITY expectation
+(success = not vulnerable), one per target asset, never a manual expectation:
+
+- **Vulnerable (fail):** the key exchange is classical only (no hybrid `X25519MLKEM768`: traffic is exposed to
+  harvest now, decrypt later today), or a protocol older than TLS 1.2 is accepted. Each is a **high** finding.
+- **Not vulnerable (success):** the hybrid post-quantum key exchange is negotiated and only TLS 1.2 or later is
+  accepted.
+- Certificate findings (a leaf or CA key below the RSA 3072 transition floor, a CA on ECDSA P-256) and TLS 1.3 missing
+  are **medium** findings linked to the asset: migration debt, they never fail the expectation.
+- An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict.
+
+The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
+`asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.
+
 ## Outputs
 
 | Output                 | Type          | Finding | Content                                                                                       |
 |------------------------|---------------|---------|-----------------------------------------------------------------------------------------------|
-| `findings`             | vulnerability | yes     | One entry per problem: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: legacy protocol TLSv1.0 accepted`), `status` (its kind) and `details` (negotiated version and group, accepted versions). |
+| `findings`             | vulnerability | yes     | One entry per medium problem: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: certificate 'CN=api' key RSA 2048 bits is below the RSA 3072 transition floor`), `status` (its kind), `severity` (`medium`) and `details` (negotiated version and group, accepted versions). |
+| `exposures`            | cve           | yes     | One entry per exposure and endpoint: `id` (`TLS-PQC-CLASSICAL-KEY-EXCHANGE` or `TLS-PQC-LEGACY-PROTOCOL`), `host` (`host:port`), `severity` (`high`), `asset_id`. Fails the VULNERABILITY expectation of the asset. |
 | `pqc_ready_endpoints`  | text          | no      | The endpoints that passed every check.                                                        |
 | `action_output`        | action output | no      | The full JSON report: per endpoint, versions, group, cipher, chain and findings, and `by_asset`, the inventory per asset. |
 
@@ -130,11 +147,14 @@ bracketed kind out of the finding identity, so a replay matches the same finding
 
 A post-quantum ready endpoint is not a problem, so it is never a finding (OpenAEV findings carry no passed state). The
 per-asset inventory, ready and not ready alike, is the `by_asset` object of `action_output`, keyed by asset id (`""`
-for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_checked": [...]}}`.
+for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_checked": [...], "vulnerable": [...],
+"unreachable": [...], "details": [...]}}`.
 
 Each tested asset also gets one execution trace on that asset, `EXECUTED` when every endpoint of the asset was checked
-and is post-quantum ready, `WARNING` otherwise, e.g. `web.example.com (asset web-01): post-quantum ready
-(web.example.com:443)`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
+and is post-quantum ready, `WARNING` otherwise. It names the verdict and, per endpoint, the negotiated protocol, the
+key exchange group and the certificate chain keys, e.g. `web.example.com (asset web-01): post-quantum ready
+(web.example.com:443); verdict: not vulnerable; web.example.com:443 TLSv1.3, group X25519MLKEM768, chain RSA 2048,
+RSA 2048`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
 no asset trace.
 
 Kinds (`status`): `no hybrid key exchange`, `legacy protocol`, `no TLS 1.3`, `CA on P-256`,
