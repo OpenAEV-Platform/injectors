@@ -4,6 +4,12 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+from pyoaev.signatures import (
+    ExtraSignatureData,
+    SignatureManager,
+    build_network_configs,
+)
+from pyoaev.signatures.models import ExecutionDetails
 from tls_pqc.configuration.config_loader import ConfigLoader
 from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
@@ -11,11 +17,17 @@ from tls_pqc.contracts.tls_pqc_constants import (
     EXPOSURES_FIELD,
     FINDINGS_FIELD,
     PQC_READY_FIELD,
+    SECURITY_PLATFORM_DESCRIPTION,
+    SECURITY_PLATFORM_LOGO_PATH,
+    SECURITY_PLATFORM_NAME,
+    SECURITY_PLATFORM_TYPE,
     SEVERITY_HIGH,
     SEVERITY_MEDIUM,
+    TYPE,
     WEAKNESSES_FIELD,
 )
 from tls_pqc.helpers.endpoints import Endpoint
+from tls_pqc.helpers.manual_assets import attach_matched_assets, match_manual_hosts
 from tls_pqc.helpers.tls_probe import (
     WEAKNESS_KINDS,
     EndpointReport,
@@ -46,6 +58,14 @@ from injector_common.targets import TargetExtractionResult, TargetResolution, Ta
 
 # Deployment variable of the whole-run ceiling, named in the time limit traces.
 DEPLOYMENT_VARIABLE = "TLS_PQC_SCAN_TIMEOUT"
+
+# Execution trace of an inject on manual targets: OpenAEV creates the
+# per-target expectations from the inject's assets, so a manual host gets none.
+MANUAL_TARGETS_NOTE = (
+    "Manual targets carry no per-target expectation: the 'Post-quantum ready' "
+    "verdict is given per asset. Target assets or an asset group to get a "
+    "Not vulnerable / Vulnerable result per target from this security platform."
+)
 
 ASSET_READY = "ready"
 ASSET_NOT_READY = "not_ready"
@@ -343,7 +363,7 @@ class OpenAEVTlsPqc:
         )
         intercept_dump_argument(self.config.get_config_obj())
         self.helper = OpenAEVInjectorHelper(
-            self.config, open("tls_pqc/img/icon-tls-pqc.png", "rb")
+            self.config, open(SECURITY_PLATFORM_LOGO_PATH, "rb")
         )
 
     def scan_time_limit_for(self, inject_value) -> ScanTimeLimit:
@@ -382,6 +402,9 @@ class OpenAEVTlsPqc:
         self.helper.api.inject.execution_reception(
             inject_id=msg_data.inject_id, data={"tracking_total_count": 1}
         )
+        signatures = self._start_signatures(msg_data)
+        if msg_data.selector_key == "manual":
+            endpoints = self._attach_manual_assets(msg_data, endpoints, start)
         send_skipped_asset_traces(
             self.helper,
             msg_data.inject_id,
@@ -432,6 +455,128 @@ class OpenAEVTlsPqc:
             self.helper.injector_logger,
             f"Terminal callback of inject {msg_data.inject_id}",
         )
+        self._send_signatures(
+            msg_data, signatures, callback_data["execution_status"] == ERROR
+        )
+
+    def _start_signatures(self, msg_data: MessageData):
+        """Pre-execution signatures of the asset targets, as Nuclei builds
+        them; None for manual targets (no asset to attribute them to) or when
+        they cannot be built (logged, the check still runs)."""
+        if not msg_data.targets_meta:
+            return None
+        try:
+            manager = SignatureManager(self.helper.api)
+            configs = build_network_configs(msg_data.get_targets())
+            execution = manager.build_execution_signatures(config=configs)
+            return manager, execution, ExecutionDetails()
+        except Exception as err:  # noqa: BLE001
+            self.helper.injector_logger.warning(
+                "Could not build the execution signatures: "
+                f"{type(err).__name__} - {err}"
+            )
+            return None
+
+    def _send_signatures(self, msg_data: MessageData, signatures, failed: bool):
+        """Post-execution signatures with the VULNERABILITY extra signature,
+        so each asset's 'Post-quantum ready' expectation is filled by this
+        security platform. Best-effort: a failure is logged, never raised."""
+        if not signatures:
+            return
+        manager, execution, details = signatures
+        try:
+            manager.post_execution_updates(
+                execution_details=details,
+                execution_signatures=execution,
+                tool_output={"error_info": {"exit_code": 1}} if failed else {},
+            )
+            payload = manager.build_payload(
+                execution_signatures=execution,
+                targets_meta=msg_data.targets_meta,
+                expectation_types=msg_data.expectation_types,
+                extra_signatures=ExtraSignatureData(
+                    vulnerability={
+                        "cves_tested": [],
+                        "cves_found_vulnerable": [],
+                    }
+                ),
+            )
+            manager.send_signatures(
+                inject_id=msg_data.inject_id,
+                execution_details=details,
+                signatures=payload,
+            )
+        except Exception as err:  # noqa: BLE001
+            self.helper.injector_logger.warning(
+                f"Could not send the signatures of inject {msg_data.inject_id}: "
+                f"{type(err).__name__} - {err}"
+            )
+
+    def _attach_manual_assets(
+        self, msg_data: MessageData, endpoints: List[Endpoint], start: float
+    ) -> List[Endpoint]:
+        """A manual host that is the hostname of exactly one asset is checked
+        as that asset; the trace says so, and says that manual targets carry no
+        per-target expectation."""
+        matches = match_manual_hosts(self.helper, [e.host for e in endpoints])
+        attached = attach_matched_assets(endpoints, matches)
+        message = MANUAL_TARGETS_NOTE
+        if matches:
+            message += " Results attached to the asset of the same hostname: " + (
+                ", ".join(
+                    f"{host} (asset {m.asset_name or m.asset_id})"
+                    for host, m in matches.items()
+                )
+            )
+        try:
+            self.helper.api.inject.execution_callback(
+                inject_id=msg_data.inject_id,
+                data={
+                    "execution_message": message[:MAX_TRACE_MESSAGE_LENGTH],
+                    "execution_status": WARNING,
+                    "execution_duration": int(time.time() - start),
+                    "execution_action": "command_execution",
+                },
+            )
+        except Exception as err:  # noqa: BLE001
+            self.helper.injector_logger.error(
+                f"Failed to send the manual targets trace: {err}"
+            )
+        return attached
+
+    def _register_security_platform(self) -> None:
+        """Declare the injector as a VULNERABILITY_SCANNER security platform
+        (best-effort), keyed on the injector type so every deployment shares
+        one entry and the platform attributes the VULNERABILITY verdicts to it.
+        An OpenAEV without that platform type rejects the call: the injector
+        logs a warning and keeps working."""
+        try:
+            with open(SECURITY_PLATFORM_LOGO_PATH, "rb") as logo:
+                document = self.helper.api.document.upsert(
+                    document={}, file=("icon-tls-pqc.png", logo, "image/png")
+                )
+            self.helper.api.security_platform.upsert(
+                {
+                    "asset_name": SECURITY_PLATFORM_NAME,
+                    "asset_external_reference": self.config.get_conf(
+                        "injector_type", default=TYPE
+                    ),
+                    "asset_description": SECURITY_PLATFORM_DESCRIPTION,
+                    "security_platform_type": SECURITY_PLATFORM_TYPE,
+                    "security_platform_logo_light": document.get("document_id"),
+                    "security_platform_logo_dark": document.get("document_id"),
+                }
+            )
+            self.helper.injector_logger.info(
+                "Registered TLS and post-quantum readiness as a security platform "
+                "(vulnerability scanner)"
+            )
+        except Exception as err:  # noqa: BLE001
+            self.helper.injector_logger.warning(
+                "Could not register TLS and post-quantum readiness as a security "
+                "platform (requires an OpenAEV version supporting the "
+                "VULNERABILITY_SCANNER platform type): " + str(err)
+            )
 
     def _report_pre_execution_failure(
         self, data: dict, start: float, err: Exception, skipped=None
@@ -462,6 +607,7 @@ class OpenAEVTlsPqc:
         )
 
     def start(self):
+        self._register_security_platform()
         self.helper.listen(message_callback=self.process_message)
 
 

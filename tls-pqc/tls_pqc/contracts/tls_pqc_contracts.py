@@ -30,6 +30,7 @@ from tls_pqc.contracts.tls_pqc_constants import (
     PQC_READY_FIELD,
     PROBE_TIMEOUT_KEY,
     SCOPE_DOMAINS_KEY,
+    SECURITY_PLATFORM_TYPE,
     TLS_PQC_CHECK_CONTRACT,
     TYPE,
     WEAKNESSES_FIELD,
@@ -142,9 +143,12 @@ class TlsPqcContracts:
                 ),
                 expectation_score=100,
                 expectation_expectation_group=False,
-                # No expected platform type: pyoaev has no vulnerability
-                # scanner type yet, and the injector itself scores the result.
                 expectation_is_predefined=True,
+                # The injector declares itself a VULNERABILITY_SCANNER security
+                # platform and scores the result: focus the verdict on that
+                # type. A plain string: pyoaev's SecurityPlatformType has no
+                # vulnerability scanner member yet.
+                expectation_expected_security_platform_types=[SECURITY_PLATFORM_TYPE],
             ),
         ]
         expectations = ContractExpectations(

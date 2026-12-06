@@ -24,6 +24,8 @@ The findings are worded the same way on every run, so replaying the inject after
 - [Deployment](#deployment)
 - [Inject contract](#inject-contract)
 - [Scope guard](#scope-guard)
+- [Verdict](#verdict)
+- [Security platform](#security-platform)
 - [Outputs](#outputs)
 - [What "post-quantum ready" means here](#what-post-quantum-ready-means-here)
 - [Limits](#limits)
@@ -134,6 +136,19 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
 `asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.
+
+## Security platform
+
+As the Nuclei injector does, the injector declares itself at startup as a security platform named **TLS and
+post-quantum readiness**, of type `VULNERABILITY_SCANNER` (keyed on the injector type, logo included). The
+"Post-quantum ready" expectation expects that platform type, and after each check the injector sends the execution
+signatures of every target asset with the VULNERABILITY extra signature, so each asset's expectation reads
+**Not vulnerable** or **Vulnerable** with this platform as its source. On an OpenAEV without the
+`VULNERABILITY_SCANNER` type the registration is refused: the injector logs a warning and keeps working.
+
+Manual targets carry no per-target expectation (OpenAEV creates them from the inject's assets). A manual host that
+is exactly the hostname of one existing asset is checked as that asset; the inject trace says so and recommends
+targeting assets or an asset group to get a verdict per target.
 
 ## Outputs
 
