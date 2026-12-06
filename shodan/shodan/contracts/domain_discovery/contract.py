@@ -9,6 +9,7 @@ from pyoaev.contracts.contract_config import (
     ContractText,
     SupportedLanguage,
 )
+from pyoaev.security_domain.types import SecurityDomains
 
 from shodan.contracts.finding_outputs import ipv4_output, ports_scan_output
 
@@ -211,5 +212,6 @@ class DomainDiscovery:
             fields=contract_with_specific_fields,
             outputs=contract_with_specific_outputs,
             manual=False,
+            domains=[SecurityDomains.NETWORK.value],
             contract_attack_patterns_external_ids=["T1596.005"],
         )
