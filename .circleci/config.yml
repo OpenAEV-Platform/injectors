@@ -81,6 +81,9 @@ jobs:
           command: |
             echo "Running tests for injector: << parameters.injector_name >>"
             poetry install --with dev,test
+            # pyoaev follows the ref: client-python main on main, the same
+            # release/* branch on a release branch, the pinned version on a tag
+            bash ~/openaev/scripts/pyoaev_ref.sh install
             poetry run python -m unittest
   build_docker_images:
     working_directory: ~/openaev
@@ -112,25 +115,25 @@ jobs:
           command: |
             mkdir -p ~/openaev/images
       - run:
-          working_directory: ~/openaev
-          name: Replace pyoaev requirement of stable version with latest release branch code
-          # We safely expand the CIRCLE_BRANCH variable because the CircleCI filters already enforce a strict release/x.x.x pattern using regex
-          command: |
-            if [ "${CIRCLE_BRANCH}" = "main" ]; then
-              find . -name pyproject.toml | xargs -I ___ sed "s|branch = 'main'|branch = '${CIRCLE_BRANCH}'|" -i ___;
-            fi;
-      - run:
           name: Build injector Docker images
           working_directory: ~/openaev/<< parameters.injector_name >>
           command: |
             echo "Building injector: << parameters.injector_name >>"
-          
-            if [[ "${CIRCLE_BRANCH}" == "main" ]]; then
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${CIRCLE_BRANCH}" .
+            IMAGE=openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1}
+
+            # pyoaev follows the ref: client-python main on main, the same
+            # release/* branch on a release branch, the pinned version on a tag
+            PYOAEV_REF=$(bash ~/openaev/scripts/pyoaev_ref.sh ref)
+            if [ -n "${PYOAEV_REF}" ]; then
+              PYOAEV_SHA=$(bash ~/openaev/scripts/pyoaev_ref.sh resolve)
+              echo "pyoaev source: client-python ${PYOAEV_REF} (${PYOAEV_SHA})"
+              docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${PYOAEV_SHA}" .
             else
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1} .
+              echo "pyoaev source: the version pinned in pyproject.toml (tag build, no override)"
+              docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" .
             fi
-          
+            docker run --rm --entrypoint python3 "${IMAGE}" -c 'import importlib.metadata as m; print("pyoaev in image:", m.version("pyoaev"))' || echo "pyoaev in image: not readable"
+
             docker save -o ~/openaev/images/injector-<< parameters.injector_name >> openaev/injector-<< parameters.injector_name >>:${CIRCLE_SHA1}
       - persist_to_workspace:
           root: ~/openaev

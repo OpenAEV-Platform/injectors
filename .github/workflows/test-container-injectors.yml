@@ -52,6 +52,22 @@ jobs:
       - uses: docker/setup-buildx-action@v4
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
 
+      # pyoaev follows the ref: client-python main on main and PRs into main,
+      # the same release/* branch on a release branch, the pinned version on a tag
+      - name: Select the pyoaev of the ref
+        id: pyoaev
+        if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
+        run: |
+          ref=$(bash scripts/pyoaev_ref.sh ref)
+          if [ -n "$ref" ]; then
+            sha=$(bash scripts/pyoaev_ref.sh resolve)
+            echo "pyoaev source: client-python ${ref} (${sha})"
+          else
+            sha=""
+            echo "pyoaev source: the version pinned in pyproject.toml (tag build, no override)"
+          fi
+          echo "override=${sha}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v4
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
         with:
@@ -59,6 +75,8 @@ jobs:
           context: ${{ matrix.injector }}/.
           file: "${{ matrix.injector }}/Dockerfile"
           tags: localpytest-${{ matrix.injector }}:latest
+          build-args: |
+            PYOAEV_GIT_BRANCH_OVERRIDE=${{ steps.pyoaev.outputs.override }}
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -78,5 +96,6 @@ jobs:
             python -m poetry config virtualenvs.create false
             echo "> install dev and test dependencies"
             python -m poetry install --only=dev,test
+            python -c 'import importlib.metadata as m; print("pyoaev in image:", m.version("pyoaev"))' || echo "pyoaev in image: none"
             echo "> run pytest through coverage"
             python -m coverage run -m pytest
