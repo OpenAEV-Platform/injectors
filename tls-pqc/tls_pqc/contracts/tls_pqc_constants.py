@@ -2,6 +2,20 @@
 TYPE = "openaev_tls_pqc"
 TLS_PQC_CHECK_CONTRACT = "8f3c2a71-5d4e-4b9a-a6c1-3e7f90d2b154"
 
+# -- SECURITY PLATFORM --
+# The injector assesses the vulnerability itself, so it declares a security
+# platform of type VULNERABILITY_SCANNER (as Nuclei does) and the platform
+# attributes the VULNERABILITY expectation verdicts to it.
+SECURITY_PLATFORM_NAME = "TLS and post-quantum readiness"
+SECURITY_PLATFORM_TYPE = "VULNERABILITY_SCANNER"
+SECURITY_PLATFORM_DESCRIPTION = (
+    "Checks TLS endpoints for hybrid post-quantum key exchange, legacy "
+    "protocols and weak certificates. This platform entry is managed by the "
+    "TLS and post-quantum readiness injector and receives the vulnerability "
+    "verdicts of its checks."
+)
+SECURITY_PLATFORM_LOGO_PATH = "tls_pqc/img/icon-tls-pqc.png"
+
 # -- INJECT FIELDS --
 PORTS_KEY = "ports"
 DEFAULT_PORTS = "443"
