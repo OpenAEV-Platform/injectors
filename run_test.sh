@@ -9,6 +9,10 @@
 #   RELEASE_REF       Base branch for git diff (default: main)
 #   GITHUB_REF_NAME   Current branch name (GitHub Actions)
 #   CIRCLE_BRANCH     Current branch name (CircleCI)
+#
+# pyoaev follows the ref under test (scripts/pyoaev_ref.sh): client-python main
+# on main and PRs into main, the same release/* branch on release branches, the
+# pinned version on a tag.
 
 set -e
 
@@ -105,6 +109,9 @@ run_injector_tests() {
     install_args=$(get_install_args "$injector_dir")
     poetry install $install_args
 
+    echo "→ pyoaev of the ref"
+    bash "$REPO_ROOT/scripts/pyoaev_ref.sh" install
+
     echo "→ pip install coverage"
     poetry run pip install -q coverage
 
@@ -123,6 +130,9 @@ run_injector_tests() {
     echo "🔄 Running tests for $injector (setuptools)"
 
     pip install -q -e .
+
+    echo "→ pyoaev of the ref"
+    PYOAEV_RUN_PREFIX="" bash "$REPO_ROOT/scripts/pyoaev_ref.sh" install
 
     echo "→ pip install coverage"
     pip install -q coverage
