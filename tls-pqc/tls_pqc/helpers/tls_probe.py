@@ -47,19 +47,24 @@ _GROUP = re.compile(r"^\s*Negotiated TLS1\.3 group:\s*(\S+)", re.MULTILINE)
 _TEMP_KEY = re.compile(r"^Server Temp Key:\s*([^,\n]+)", re.MULTILINE)
 _NO_CIPHER = "(NONE)"
 
-# The kind of each finding, carried as the status of its vulnerability output
-# (OpenAEV shows it in brackets and keeps it out of the finding identity).
+# The kind of each finding line.
 KIND_HANDSHAKE_FAILED = "handshake failed"
 KIND_HYBRID_MISSING = "no hybrid key exchange"
 KIND_LEGACY_PROTOCOL = "legacy protocol"
 KIND_TLS13_MISSING = "no TLS 1.3"
 KIND_CA_ON_P256 = "CA on P-256"
 KIND_KEY_BELOW_FLOOR = "key below transition floor"
+KIND_WEAK_CERTIFICATE = "weak certificate"
 KIND_NOT_CHECKED = "not checked"
 KIND_READY = "post-quantum ready"
-# The kinds that fail the VULNERABILITY expectation (high severity); every other
-# problem stays a finding (medium severity) without failing it.
+# How each kind is reported:
+# - exposures fail the VULNERABILITY expectation: CVE output, high severity;
+# - weaknesses are weak today but not exposures: Weakness output, medium, the
+#   check stays green;
+# - every other line is a migration note (sound today, classical): Text output,
+#   no severity.
 EXPOSURE_KINDS = (KIND_HYBRID_MISSING, KIND_LEGACY_PROTOCOL)
+WEAKNESS_KINDS = (KIND_WEAK_CERTIFICATE,)
 
 
 @dataclass
@@ -119,6 +124,12 @@ class EndpointReport:
             (k, line) for k, line in self.classified_findings() if k in EXPOSURE_KINDS
         ]
 
+    def weaknesses(self) -> List[Tuple[str, str]]:
+        """The findings weak today without being an exposure, as (kind, line)."""
+        return [
+            (k, line) for k, line in self.classified_findings() if k in WEAKNESS_KINDS
+        ]
+
     def problems(self) -> List[Tuple[str, str]]:
         """The findings that are problems, as (kind, line): every finding but the
         'post-quantum ready' line."""
@@ -155,6 +166,18 @@ class EndpointReport:
                 )
         if "TLSv1.3" not in self.accepted_versions:
             lines.append((KIND_TLS13_MISSING, f"{subject}: TLS 1.3 not supported"))
+        weak = set()
+        for cert in self.certificates:
+            reasons = cert.weaknesses()
+            if reasons:
+                weak.add(id(cert))
+                lines.append(
+                    (
+                        KIND_WEAK_CERTIFICATE,
+                        f"{subject}: certificate '{cert.label()}' is weak: "
+                        f"{', '.join(reasons)}",
+                    )
+                )
         for cert in self.ca_on_p256:
             lines.append(
                 (
@@ -164,6 +187,9 @@ class EndpointReport:
                 )
             )
         for cert in self.below_transition_size:
+            if id(cert) in weak:
+                # Already a weakness: the transition note would say less.
+                continue
             floor = (
                 f"RSA {RSA_MIN_BITS}" if cert.public_key_algorithm != "EC" else "P-384"
             )

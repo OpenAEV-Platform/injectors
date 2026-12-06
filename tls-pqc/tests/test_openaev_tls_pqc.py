@@ -22,15 +22,27 @@ def report(host, ready):
     return r
 
 
-def cert(algorithm, size, is_ca=False, ca_on_p256=False):
+def cert(
+    algorithm,
+    size,
+    is_ca=False,
+    ca_on_p256=False,
+    expired=False,
+    signature="sha256WithRSAEncryption",
+):
     fields = {f: None for f in CertificateInfo.__dataclass_fields__}
     fields.update(
         subject="CN=test",
         is_ca=is_ca,
+        not_after="2025-01-01T00:00:00Z",
+        signature_algorithm=signature,
         public_key_algorithm=algorithm,
         public_key_size=size,
         ca_on_p256=ca_on_p256,
         below_transition_size=algorithm == "RSA" and size < 3072,
+        expired=expired,
+        weak_signature=signature.startswith("sha1"),
+        weak_key=algorithm == "RSA" and size < 2048,
     )
     return CertificateInfo(**fields)
 
@@ -64,8 +76,9 @@ class TestRunChecks(unittest.TestCase):
         outputs = result["outputs"]
         self.assertEqual(outputs["pqc_ready_endpoints"], ["ready.test:443"])
         # The classical-only key exchange is an exposure (high, CVE output),
-        # never also a vulnerability finding.
+        # never also a note or a weakness.
         self.assertEqual(outputs["findings"], [])
+        self.assertEqual(outputs["weaknesses"], [])
         self.assertEqual(
             outputs["exposures"],
             [
@@ -86,7 +99,8 @@ class TestRunChecks(unittest.TestCase):
         self.assertEqual(
             result["message"],
             "TLS and post-quantum readiness: 2 endpoint(s) checked, "
-            "1 post-quantum ready, 1 vulnerable, 1 finding(s)",
+            "1 post-quantum ready, 1 vulnerable, 1 exposure(s), 0 weakness(es), "
+            "0 note(s)",
         )
 
     def test_deadline_leaves_endpoints_not_checked(self):
@@ -100,14 +114,7 @@ class TestRunChecks(unittest.TestCase):
         )
         self.assertEqual(result["status"], module.WARNING)
         self.assertIn(
-            {
-                "asset_id": None,
-                "host": "b.test",
-                "name": "b.test:443: not checked (scan time limit reached)",
-                "status": "not checked",
-                "severity": "medium",
-                "details": "",
-            },
+            "b.test:443: not checked (scan time limit reached)",
             result["outputs"]["findings"],
         )
 
@@ -121,11 +128,16 @@ class TestRunChecks(unittest.TestCase):
         full = json.loads(outputs["action_output"])
         self.assertEqual(full["by_asset"]["asset-9"]["ready"], ["192.0.2.9:443"])
 
-    def test_findings_output_is_a_vulnerability(self):
+    def test_findings_output_is_text_and_weaknesses_a_weakness(self):
         outputs = TlsPqcContracts.build_outputs()
-        findings = [o for o in outputs if o.field == "findings"][0]
-        self.assertEqual(findings.type, "vulnerability")
-        self.assertTrue(findings.isFindingCompatible)
+        by_field = {o.field: o for o in outputs}
+        self.assertEqual(by_field["findings"].type, "text")
+        self.assertEqual(by_field["weaknesses"].type, "weakness")
+        self.assertTrue(by_field["weaknesses"].isFindingCompatible)
+
+    def test_no_output_uses_the_vulnerability_type(self):
+        outputs = TlsPqcContracts.build_outputs()
+        self.assertNotIn("vulnerability", [o.type for o in outputs])
 
     def test_nothing_reachable_is_an_error(self):
         result = module.build_result([EndpointReport("x.test", 443)], [])
@@ -141,17 +153,48 @@ class TestRunChecks(unittest.TestCase):
 
 
 class TestVerdict(unittest.TestCase):
-    def test_hybrid_kex_with_rsa_2048_is_not_vulnerable_with_a_medium_finding(self):
+    def test_hybrid_kex_with_rsa_2048_is_green_with_a_text_note_only(self):
         r = report("192.0.2.5", ready=True)
         r.asset_id = "asset-5"
         r.certificates = [cert("RSA", 2048)]
+        result = module.build_result([r], [])
+        outputs = result["outputs"]
+        self.assertEqual(result["status"], module.EXECUTED)
+        self.assertEqual(outputs["exposures"], [])
+        self.assertEqual(outputs["weaknesses"], [])
+        self.assertEqual(len(outputs["findings"]), 1)
+        self.assertIn("below the RSA 3072 transition floor", outputs["findings"][0])
+
+    def test_expired_certificate_is_a_medium_weakness_and_stays_green(self):
+        r = report("192.0.2.10", ready=True)
+        r.asset_id = "asset-10"
+        r.certificates = [cert("RSA", 3072, expired=True)]
         outputs = module.build_result([r], [])["outputs"]
         self.assertEqual(outputs["exposures"], [])
-        self.assertEqual(len(outputs["findings"]), 1)
-        finding = outputs["findings"][0]
-        self.assertEqual(finding["status"], "key below transition floor")
-        self.assertEqual(finding["severity"], "medium")
-        self.assertEqual(finding["asset_id"], "asset-5")
+        self.assertEqual(len(outputs["weaknesses"]), 1)
+        weakness = outputs["weaknesses"][0]
+        self.assertEqual(weakness["severity"], "medium")
+        self.assertEqual(weakness["asset_id"], "asset-10")
+        self.assertIn("expired on 2025-01-01T00:00:00Z", weakness["name"])
+
+    def test_sha1_signature_is_a_weakness(self):
+        r = report("192.0.2.11", ready=True)
+        r.certificates = [cert("RSA", 3072, signature="sha1WithRSAEncryption")]
+        outputs = module.build_result([r], [])["outputs"]
+        self.assertEqual(len(outputs["weaknesses"]), 1)
+        self.assertIn(
+            "signed with sha1WithRSAEncryption", outputs["weaknesses"][0]["name"]
+        )
+
+    def test_rsa_1024_is_a_weakness_not_also_a_transition_note(self):
+        r = report("192.0.2.12", ready=True)
+        r.certificates = [cert("RSA", 1024)]
+        outputs = module.build_result([r], [])["outputs"]
+        self.assertEqual(len(outputs["weaknesses"]), 1)
+        self.assertIn(
+            "key RSA 1024 bits is too small", outputs["weaknesses"][0]["name"]
+        )
+        self.assertEqual(outputs["findings"], [])
 
     def test_classical_only_kex_is_vulnerable_high(self):
         r = report("192.0.2.6", ready=False)
@@ -181,7 +224,8 @@ class TestVerdict(unittest.TestCase):
         r.certificates = [cert("EC", 256, is_ca=True, ca_on_p256=True)]
         outputs = module.build_result([r], [])["outputs"]
         self.assertEqual(outputs["exposures"], [])
-        self.assertIn("CA on P-256", [f["status"] for f in outputs["findings"]])
+        self.assertEqual(outputs["weaknesses"], [])
+        self.assertTrue(any("ECDSA P-256" in line for line in outputs["findings"]))
 
 
 class TestExpectation(unittest.TestCase):

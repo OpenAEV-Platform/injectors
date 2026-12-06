@@ -11,7 +11,12 @@ SCOPE_DOMAINS_KEY = "scope_domains"
 CONFIRMED_HOSTS_KEY = "confirmed_out_of_scope_hosts"
 
 # -- OUTPUT FIELDS --
+# Migration notes, one line each (Text, no severity): sound today but classical,
+# or not assessed (handshake failed, not checked). They never fail the check.
 FINDINGS_FIELD = "findings"
+# Certificates weak today (expired, SHA-1 signature, key too small) as Weakness
+# items {asset_id, host, name, severity, details}: medium, the check stays green.
+WEAKNESSES_FIELD = "weaknesses"
 PQC_READY_FIELD = "pqc_ready_endpoints"
 # Exposures as CVE-shaped items {id, host, severity, asset_id}: OpenAEV matches
 # the VULNERABILITY expectation per asset on this output (an asset with an item

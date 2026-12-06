@@ -32,6 +32,7 @@ from tls_pqc.contracts.tls_pqc_constants import (
     SCOPE_DOMAINS_KEY,
     TLS_PQC_CHECK_CONTRACT,
     TYPE,
+    WEAKNESSES_FIELD,
 )
 
 from injector_common.constants import (
@@ -169,11 +170,19 @@ class TlsPqcContracts:
 
     @staticmethod
     def build_outputs():
-        # Vulnerability entries carry asset_id: OpenAEV attaches each finding
-        # to its target asset (one finding per asset and finding line).
+        # Migration notes: one Text line each, no severity, never a failure.
         findings = ContractOutputElement(
-            type=ContractOutputType.Vulnerability,
+            type=ContractOutputType.Text,
             field=FINDINGS_FIELD,
+            isMultiple=True,
+            isFindingCompatible=True,
+            labels=OUTPUT_LABELS,
+        )
+        # Certificates weak today: Weakness items carrying asset_id, so OpenAEV
+        # attaches each finding to its target asset; medium, never a failure.
+        weaknesses = ContractOutputElement(
+            type=ContractOutputType.Weakness,
+            field=WEAKNESSES_FIELD,
             isMultiple=True,
             isFindingCompatible=True,
             labels=OUTPUT_LABELS,
@@ -204,7 +213,7 @@ class TlsPqcContracts:
         )
         return (
             ContractBuilder()
-            .add_outputs([findings, exposures, pqc_ready, action_output])
+            .add_outputs([findings, weaknesses, exposures, pqc_ready, action_output])
             .build_outputs()
         )
 

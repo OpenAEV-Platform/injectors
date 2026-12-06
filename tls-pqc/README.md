@@ -125,8 +125,11 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
   harvest now, decrypt later today), or a protocol older than TLS 1.2 is accepted. Each is a **high** finding.
 - **Not vulnerable (success):** the hybrid post-quantum key exchange is negotiated and only TLS 1.2 or later is
   accepted.
-- Certificate findings (a leaf or CA key below the RSA 3072 transition floor, a CA on ECDSA P-256) and TLS 1.3 missing
-  are **medium** findings linked to the asset: migration debt, they never fail the expectation.
+- A certificate weak today (expired, signed with SHA-1 or MD5, RSA or DSA key under 2048 bits, curve under 256 bits)
+  is a **medium** Weakness finding linked to the asset: it never fails the expectation.
+- A certificate sound today but classical (RSA 2048, ECDSA P-256, a CA on P-256) and TLS 1.3 missing are migration
+  notes (Text, no severity): they never fail the expectation. RSA 2048 is a note, not a weakness: it resists
+  classical attacks and a certificate signature cannot be forged after the fact.
 - An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict.
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
@@ -136,14 +139,15 @@ The exposures are sent in the `exposures` output (type `cve`): OpenAEV attribute
 
 | Output                 | Type          | Finding | Content                                                                                       |
 |------------------------|---------------|---------|-----------------------------------------------------------------------------------------------|
-| `findings`             | vulnerability | yes     | One entry per medium problem: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: certificate 'CN=api' key RSA 2048 bits is below the RSA 3072 transition floor`), `status` (its kind), `severity` (`medium`) and `details` (negotiated version and group, accepted versions). |
+| `findings`             | text          | yes     | One migration note per line, no severity, e.g. `api.example.com:443: certificate 'CN=api' key RSA 2048 bits is below the RSA 3072 transition floor`. Also the endpoints not reached or not checked. |
+| `weaknesses`           | weakness      | yes     | One entry per certificate weak today: `asset_id`, `host`, `name` (the finding line, e.g. `api.example.com:443: certificate 'CN=api' is weak: signed with sha1WithRSAEncryption`), `severity` (`medium`) and `details` (negotiated version and group, accepted versions). |
 | `exposures`            | cve           | yes     | One entry per exposure and endpoint: `id` (`TLS-PQC-CLASSICAL-KEY-EXCHANGE` or `TLS-PQC-LEGACY-PROTOCOL`), `host` (`host:port`), `severity` (`high`), `asset_id`. Fails the VULNERABILITY expectation of the asset. |
 | `pqc_ready_endpoints`  | text          | no      | The endpoints that passed every check.                                                        |
 | `action_output`        | action output | no      | The full JSON report: per endpoint, versions, group, cipher, chain and findings, and `by_asset`, the inventory per asset. |
 
-Each finding is attached to its target asset: OpenAEV reads `asset_id` and creates one finding per asset (a manual
-target has no asset and gives a finding without one). The finding value is `<line> [<kind>]`; OpenAEV leaves the
-bracketed kind out of the finding identity, so a replay matches the same finding.
+Each weakness and exposure is attached to its target asset: OpenAEV reads `asset_id` and creates one finding per asset
+(a manual target has no asset and gives a finding without one). The weakness finding value is its line, so a replay
+matches the same finding. No output uses the `vulnerability` type.
 
 A post-quantum ready endpoint is not a problem, so it is never a finding (OpenAEV findings carry no passed state). The
 per-asset inventory, ready and not ready alike, is the `by_asset` object of `action_output`, keyed by asset id (`""`
@@ -157,8 +161,8 @@ key exchange group and the certificate chain keys, e.g. `web.example.com (asset 
 RSA 2048`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
 no asset trace.
 
-Kinds (`status`): `no hybrid key exchange`, `legacy protocol`, `no TLS 1.3`, `CA on P-256`,
-`key below transition floor`, `handshake failed`, `not checked`.
+Kinds: `no hybrid key exchange`, `legacy protocol` (exposures); `weak certificate` (weakness); `no TLS 1.3`,
+`CA on P-256`, `key below transition floor`, `handshake failed`, `not checked` (notes).
 
 Finding lines, per endpoint:
 
@@ -167,6 +171,7 @@ Finding lines, per endpoint:
 - `TLS 1.3 not supported`
 - `CA certificate '<subject>' uses an ECDSA P-256 key, distrusted by Chrome from 15 March 2027`
 - `certificate '<subject>' key <algorithm> <bits> bits is below the <floor> transition floor`
+- `certificate '<subject>' is weak: <reasons>` (`expired on <date>`, `signed with <algorithm>`, `key <algorithm> <bits> bits is too small`)
 - `TLS handshake failed (<reason>)`
 - `not checked (scan time limit reached)`
 
