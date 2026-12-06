@@ -113,6 +113,14 @@ def weakness_entry(asset_id: Optional[str], host: str, line: str, details: str) 
     }
 
 
+def note_entry(asset_id: Optional[str], host: str, line: str) -> Dict:
+    """One Text output entry, a migration note {name, asset_id, host}: OpenAEV
+    records the note (its name) as a text finding attached to the asset named by
+    asset_id, the unknown location when there is none (a manual target). No
+    severity: a note never fails the VULNERABILITY expectation."""
+    return {"name": line, "asset_id": asset_id, "host": host}
+
+
 def exposure_entry(asset_id: Optional[str], host: str, kind: str) -> Dict:
     """One exposure output entry, CVE-shaped {id, host, severity, asset_id}:
     OpenAEV turns it into a high finding on the asset and fails the asset's
@@ -134,7 +142,7 @@ def endpoint_label(endpoint: Endpoint) -> str:
 def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> dict:
     # Migration notes (Text, no severity): sound today but classical, TLS 1.3
     # missing, an endpoint not reached or not checked. Never a failure.
-    findings: List[str] = []
+    findings: List[Dict] = []
     weaknesses: List[Dict] = []
     exposures: List[Dict] = []
     ready: List[str] = []
@@ -201,11 +209,17 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
                     weakness_entry(report.asset_id, report.host, line, details)
                 )
             else:
-                findings.append(line)
+                findings.append(note_entry(report.asset_id, report.host, line))
     for endpoint in not_checked:
         label = endpoint_label(endpoint)
         inventory(endpoint.asset_id, label, "not_checked")
-        findings.append(f"{label}: not checked (scan time limit reached)")
+        findings.append(
+            note_entry(
+                endpoint.asset_id,
+                endpoint.host,
+                f"{label}: not checked (scan time limit reached)",
+            )
+        )
 
     reachable = [r for r in reports if r.reachable]
     if not reachable:

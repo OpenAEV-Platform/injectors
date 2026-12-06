@@ -8,18 +8,18 @@ empty list a statement) and ``cert.parsed.subject_key_info`` (leaf key).
 Verdict, the same rules as the tls-pqc injector:
 - vulnerable (high, fails the VULNERABILITY expectation): a classical-only key
   exchange, or a protocol older than TLS 1.2 answered;
-- medium finding (never a fail): a leaf key below the RSA 3072 transition floor;
+- text note (no severity, never a fail): a leaf key below the RSA 3072
+  transition floor, as the tls-pqc injector reports it;
 - no verdict when Censys does not state the key exchange class (passive data
   never claims what it did not see).
 """
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 VULN_CLASSICAL_KEX = "TLS-PQC-CLASSICAL-KEY-EXCHANGE"
 VULN_LEGACY_PROTOCOL = "TLS-PQC-LEGACY-PROTOCOL"
 SEVERITY_HIGH = "high"
-SEVERITY_MEDIUM = "medium"
 RSA_MIN_BITS = 3072
 
 KEX_PQC = "post-quantum hybrid"
@@ -116,7 +116,7 @@ def posture(service: Dict) -> Optional[Dict]:
 
 
 def verdict(state: Dict) -> Tuple[List[str], List[str]]:
-    """(exposure ids, medium finding lines) of one service posture."""
+    """(exposure ids, text note lines) of one service posture."""
     exposures: List[str] = []
     findings: List[str] = []
     if state["key_exchange"] == KEX_CLASSICAL:
@@ -144,13 +144,17 @@ def posture_line(endpoint: str, state: Dict) -> str:
     return ", ".join(parts)
 
 
+AssetIds = Optional[Union[str, List[str]]]
+
+
 def assess(
-    records: List[Dict], asset_ids: Optional[Dict[str, str]] = None
+    records: List[Dict], asset_ids: Optional[Dict[str, AssetIds]] = None
 ) -> Dict[str, list]:
     """The TLS outputs of host records: ``tls_posture`` (one line per TLS
     service), ``exposures`` (CVE-shaped high items {id, host, severity,
-    asset_id}) and ``tls_findings`` (medium lines). *asset_ids* maps an IP to
-    the OpenAEV asset id when the host is a known asset."""
+    asset_id}) and ``tls_findings`` (Text notes {name, asset_id, host}, no
+    severity). *asset_ids* maps an IP to the OpenAEV asset id(s) of the host
+    when it is a known asset: OpenAEV attaches each finding to them."""
     asset_ids = asset_ids or {}
     lines: List[str] = []
     exposures: List[Dict] = []
@@ -180,11 +184,9 @@ def assess(
             for line in medium:
                 findings.append(
                     {
+                        "name": f"{endpoint}: {line}",
                         "asset_id": asset_ids.get(ip),
                         "host": ip,
-                        "name": f"{endpoint}: {line}",
-                        "status": "key below transition floor",
-                        "severity": SEVERITY_MEDIUM,
                     }
                 )
     return {"tls_posture": lines, "exposures": exposures, "tls_findings": findings}

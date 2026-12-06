@@ -115,7 +115,7 @@ class TestRunChecks(unittest.TestCase):
         self.assertEqual(result["status"], module.WARNING)
         self.assertIn(
             "b.test:443: not checked (scan time limit reached)",
-            result["outputs"]["findings"],
+            [note["name"] for note in result["outputs"]["findings"]],
         )
 
     def test_ready_endpoint_is_no_finding_but_stays_on_its_asset(self):
@@ -163,7 +163,11 @@ class TestVerdict(unittest.TestCase):
         self.assertEqual(outputs["exposures"], [])
         self.assertEqual(outputs["weaknesses"], [])
         self.assertEqual(len(outputs["findings"]), 1)
-        self.assertIn("below the RSA 3072 transition floor", outputs["findings"][0])
+        note = outputs["findings"][0]
+        self.assertIn("below the RSA 3072 transition floor", note["name"])
+        # The note is attached to the asset it was observed on.
+        self.assertEqual(note["asset_id"], "asset-5")
+        self.assertEqual(note["host"], "192.0.2.5")
 
     def test_expired_certificate_is_a_medium_weakness_and_stays_green(self):
         r = report("192.0.2.10", ready=True)
@@ -225,7 +229,12 @@ class TestVerdict(unittest.TestCase):
         outputs = module.build_result([r], [])["outputs"]
         self.assertEqual(outputs["exposures"], [])
         self.assertEqual(outputs["weaknesses"], [])
-        self.assertTrue(any("ECDSA P-256" in line for line in outputs["findings"]))
+        self.assertTrue(
+            any("ECDSA P-256" in note["name"] for note in outputs["findings"])
+        )
+        self.assertTrue(
+            all(note["asset_id"] == "asset-8" for note in outputs["findings"])
+        )
 
 
 class TestExpectation(unittest.TestCase):
