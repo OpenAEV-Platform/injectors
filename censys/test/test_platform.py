@@ -144,6 +144,22 @@ class PlatformClientTest(TestCase):
         self.assertEqual(len(result.outputs["tls_findings"]), 1)
 
     @patch("censys_injector.client.censys_client.requests.post")
+    def test_host_search_links_the_findings_to_the_assets_of_the_host(self, mock_post):
+        mock_post.side_effect = [_response(PAGE_1), _response(PAGE_2)]
+        asked = []
+
+        def lookup(hosts):
+            hosts = list(hosts)
+            asked.extend(hosts)
+            return {"www.example.com": ["asset-www"]}
+
+        result = run_host_search(self._client(), "host.services.port: 443", lookup)
+        self.assertIn("www.example.com", asked)
+        note = result.outputs["tls_findings"][0]
+        self.assertEqual(note["asset_id"], ["asset-www"])
+        self.assertIn("leaf key RSA 2048", note["name"])
+
+    @patch("censys_injector.client.censys_client.requests.post")
     def test_no_organization_sends_no_parameter(self, mock_post):
         mock_post.return_value = _response(PAGE_2)
         self._client().search_hosts("q")
@@ -189,7 +205,7 @@ class ConfigTest(TestCase):
 
 
 class TlsPostureTest(TestCase):
-    def test_hybrid_kex_with_rsa_2048_is_not_vulnerable_with_a_medium_finding(self):
+    def test_hybrid_kex_with_rsa_2048_is_not_vulnerable_with_a_text_note(self):
         state = posture(HYBRID_SERVICE)
         self.assertEqual(state["key_exchange"], "post-quantum hybrid")
         self.assertEqual(state["versions"], ["TLS 1.2", "TLS 1.3"])
@@ -198,9 +214,17 @@ class TlsPostureTest(TestCase):
             {"192.0.2.10": "asset-10"},
         )
         self.assertEqual(out["exposures"], [])
-        self.assertEqual(len(out["tls_findings"]), 1)
-        self.assertEqual(out["tls_findings"][0]["severity"], "medium")
-        self.assertEqual(out["tls_findings"][0]["asset_id"], "asset-10")
+        self.assertEqual(
+            out["tls_findings"],
+            [
+                {
+                    "name": "192.0.2.10:443: leaf key RSA 2048 below the RSA 3072 "
+                    "transition floor",
+                    "asset_id": "asset-10",
+                    "host": "192.0.2.10",
+                }
+            ],
+        )
         self.assertEqual(
             out["tls_posture"],
             [
@@ -285,5 +309,9 @@ class ContractsPlatformTest(TestCase):
             by_field = {o["field"]: o for o in outputs}
             self.assertEqual(by_field["exposures"]["type"], "cve")
             self.assertTrue(by_field["exposures"]["isFindingCompatible"])
-            self.assertEqual(by_field["tls_findings"]["type"], "vulnerability")
+            # The key-size notes are text notes, as on tls-pqc: no TLS output
+            # of the Censys contracts is a vulnerability.
+            self.assertEqual(by_field["tls_findings"]["type"], "text")
+            self.assertTrue(by_field["tls_findings"]["isFindingCompatible"])
             self.assertEqual(by_field["tls_posture"]["type"], "text")
+            self.assertNotIn("vulnerability", [o["type"] for o in outputs])

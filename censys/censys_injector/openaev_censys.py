@@ -1,8 +1,9 @@
 import json
 import time
-from typing import Dict
+from typing import Dict, Optional
 
 import requests
+from censys_injector.assets import AssetLookup, asset_ids_by_ip, hostname_lookup
 from censys_injector.client.censys_client import CensysClient, CensysResult
 from censys_injector.configuration.config_loader import ConfigLoader
 from censys_injector.contracts_censys import (
@@ -33,29 +34,38 @@ def is_checked(value) -> bool:
     return bool(value)
 
 
-def add_tls_outputs(result: CensysResult, records) -> CensysResult:
+def add_tls_outputs(
+    result: CensysResult, records, lookup: Optional[AssetLookup] = None
+) -> CensysResult:
     """Add the TLS posture per service (Platform API records) to a result:
     ``tls_posture`` lines, ``exposures`` (high, fail the VULNERABILITY
-    expectation) and ``tls_findings`` (medium, never a fail)."""
-    tls = assess(records)
+    expectation) and ``tls_findings`` (text notes, never a fail). With a
+    *lookup*, each host is matched to its OpenAEV assets by host name, so its
+    findings are attached to them."""
+    asset_ids = asset_ids_by_ip(records, host_names, lookup) if lookup else {}
+    tls = assess(records, asset_ids)
     result.outputs.update(tls)
     if tls["tls_posture"]:
         result.message += (
             f"; TLS posture of {len(tls['tls_posture'])} service(s): "
             f"{len(tls['exposures'])} exposure(s) (classical-only key exchange "
-            f"or TLS < 1.2), {len(tls['tls_findings'])} medium finding(s)"
+            f"or TLS < 1.2), {len(tls['tls_findings'])} note(s)"
         )
     return result
 
 
-def run_host_search(client: CensysClient, query: str) -> CensysResult:
+def run_host_search(
+    client: CensysClient, query: str, lookup: Optional[AssetLookup] = None
+) -> CensysResult:
     result = client.search_hosts(query)
     if result.success:
-        add_tls_outputs(result, result.records)
+        add_tls_outputs(result, result.records, lookup)
     return result
 
 
-def run_domain_discovery(client: CensysClient, content: Dict) -> CensysResult:
+def run_domain_discovery(
+    client: CensysClient, content: Dict, lookup: Optional[AssetLookup] = None
+) -> CensysResult:
     """Search the hosts of the seed domain(s), split them by scope and return
     the outputs. ``found_assets`` is sent only when Auto-Create assets is ticked,
     as on Shodan Domain Discovery: the platform creates every asset it gets."""
@@ -91,7 +101,7 @@ def run_domain_discovery(client: CensysClient, content: Dict) -> CensysResult:
     scoped = [
         hit for hit in hits if any(in_scope(name, domains) for name in host_names(hit))
     ]
-    return add_tls_outputs(CensysResult(True, message, outputs), scoped)
+    return add_tls_outputs(CensysResult(True, message, outputs), scoped, lookup)
 
 
 def _secret(value) -> str:
@@ -143,9 +153,13 @@ class OpenAEVCensys:
                 raise ValueError("A Censys search query is required")
 
             if contract_id == DOMAIN_DISCOVERY_CONTRACT:
-                result = run_domain_discovery(self.client, content)
+                result = run_domain_discovery(
+                    self.client, content, hostname_lookup(self.helper)
+                )
             elif contract_id == HOST_SEARCH_CONTRACT:
-                result = run_host_search(self.client, query)
+                result = run_host_search(
+                    self.client, query, hostname_lookup(self.helper)
+                )
             elif contract_id == CERT_SEARCH_CONTRACT:
                 result = self.client.search_certificates(query)
             else:

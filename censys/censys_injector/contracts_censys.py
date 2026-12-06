@@ -185,7 +185,9 @@ class CensysContracts:
     def tls_outputs(labels) -> list:
         """The TLS posture per service (Platform API): one text line per
         service, the exposures as CVE-shaped items (high, fail the
-        VULNERABILITY expectation of their asset) and the medium findings."""
+        VULNERABILITY expectation of their asset) and the migration notes as
+        Text items {name, asset_id, host} (no severity, never a fail), the same
+        types as the tls-pqc injector: nothing here is a vulnerability."""
         return [
             ContractOutputElement(
                 type=ContractOutputType.Text,
@@ -202,7 +204,7 @@ class CensysContracts:
                 labels=labels,
             ),
             ContractOutputElement(
-                type=ContractOutputType.Vulnerability,
+                type=ContractOutputType.Text,
                 field="tls_findings",
                 isMultiple=True,
                 isFindingCompatible=True,
