@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import datetime, timezone
+from enum import Enum
 from urllib.parse import urlparse
 
 from pyoaev.helpers import OpenAEVInjectorHelper
@@ -26,6 +27,8 @@ from shodan.models import (
 from shodan.services import ShodanClientAPI, ShodanFindingsParser, Utils
 
 LOG_PREFIX = "[SHODAN_INJECTOR]"
+# Property selector used when the inject content carries none (manual targets).
+DEFAULT_TARGET_PROPERTY_SELECTOR = "automatic"
 
 
 class ShodanInjector:
@@ -411,7 +414,11 @@ class ShodanInjector:
 
         inject_content = data["injection"]["inject_content"]
         selector_key = inject_content[InjectorKey.TARGET_SELECTOR_KEY]
-        selector_property = inject_content[InjectorKey.TARGET_PROPERTY_SELECTOR_KEY]
+        # The contract makes the property selector mandatory only for assets and
+        # asset groups: a manual-target inject legitimately omits it.
+        selector_property = inject_content.get(
+            InjectorKey.TARGET_PROPERTY_SELECTOR_KEY, DEFAULT_TARGET_PROPERTY_SELECTOR
+        )
 
         # Normalization and Validation of input data (Manual / Assets / Asset-Groups)
         normalize_input_data = self._normalize_input_data(
@@ -479,11 +486,12 @@ class ShodanInjector:
             )
 
         except Exception as err:
+            error_message = self._readable_error(err)
             self.helper.injector_logger.error(
-                f"{LOG_PREFIX} - An error has occurred", {"error": str(err)}
+                f"{LOG_PREFIX} - An error has occurred", {"error": error_message}
             )
             callback_data = {
-                "execution_message": str(err),
+                "execution_message": error_message,
                 "execution_status": "ERROR",
                 "execution_duration": int(time.time() - start),
                 "execution_action": "complete",
@@ -491,6 +499,20 @@ class ShodanInjector:
             self.helper.api.inject.execution_callback(
                 inject_id=inject_id, data=callback_data
             )
+
+    @staticmethod
+    def _readable_error(err: Exception) -> str:
+        """Turn an exception into a message an operator can act on.
+
+        str() of a KeyError is the repr of the missing key (for a StrEnum key,
+        ``<InjectorKey.X: 'x'>``), and str() of some exceptions is empty.
+        """
+        if isinstance(err, KeyError) and err.args:
+            key = err.args[0]
+            key = key.value if isinstance(key, Enum) else key
+            return f"{LOG_PREFIX} - The inject content is missing the field '{key}'."
+        detail = str(err) or repr(err)
+        return f"{LOG_PREFIX} - {type(err).__name__}: {detail}"
 
     def start(self):
         self.helper.listen(message_callback=self.process_message)

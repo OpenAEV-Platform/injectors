@@ -18,15 +18,18 @@ def _parse_values(values: Union[str, list[str]]) -> list[str]:
 
 
 class InjectContent(BaseModel):
-    expectations: list[dict]
+    expectations: list[dict] = []
     target_selector: str
-    target_property_selector: str
+    # Mandatory in the contract only for assets and asset groups: a manual-target
+    # inject omits it (#597).
+    target_property_selector: str = "automatic"
     auto_create_assets: EmptyStrToFalse
 
 
 class ContractFieldsCommon(InjectContent):
     hostname: list[str]
-    organization: list[str] | None
+    # Optional in the contract: the UI or an API caller may omit it.
+    organization: list[str] | None = None
 
     @field_validator("hostname", "organization", mode="before")
     def parse_hostname_and_organization(cls, values):
