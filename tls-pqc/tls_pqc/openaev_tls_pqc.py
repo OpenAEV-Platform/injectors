@@ -13,10 +13,11 @@ from tls_pqc.contracts.tls_pqc_constants import (
     PQC_READY_FIELD,
     SEVERITY_HIGH,
     SEVERITY_MEDIUM,
+    WEAKNESSES_FIELD,
 )
 from tls_pqc.helpers.endpoints import Endpoint
 from tls_pqc.helpers.tls_probe import (
-    KIND_NOT_CHECKED,
+    WEAKNESS_KINDS,
     EndpointReport,
     probe_endpoint,
 )
@@ -77,27 +78,17 @@ def run_checks(
     return build_result(reports, not_checked)
 
 
-def finding_entry(
-    asset_id: Optional[str],
-    host: str,
-    kind: str,
-    line: str,
-    details: str,
-    severity: str = SEVERITY_MEDIUM,
-) -> Dict:
-    """One vulnerability output entry. OpenAEV attaches the finding to the
-    asset named by asset_id (FindingCapableOutputProcessor.toFindingLocations),
-    the unknown location when there is none (a manual target). The finding value
-    is 'name [status]'; the bracketed status is left out of its identity.
-    These findings are migration debt (certificate keys, CA on P-256, TLS 1.3
-    missing, an endpoint not reached or not checked): they never fail the
-    VULNERABILITY expectation."""
+def weakness_entry(asset_id: Optional[str], host: str, line: str, details: str) -> Dict:
+    """One Weakness output entry: a certificate weak today (expired, SHA-1
+    signature, key too small). OpenAEV attaches the finding to the asset named
+    by asset_id, the unknown location when there is none (a manual target); the
+    finding value is the name. Medium: it never fails the VULNERABILITY
+    expectation."""
     return {
         "asset_id": asset_id,
         "host": host,
         "name": line,
-        "status": kind,
-        "severity": severity,
+        "severity": SEVERITY_MEDIUM,
         "details": details,
     }
 
@@ -121,7 +112,10 @@ def endpoint_label(endpoint: Endpoint) -> str:
 
 
 def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> dict:
-    findings: List[Dict] = []
+    # Migration notes (Text, no severity): sound today but classical, TLS 1.3
+    # missing, an endpoint not reached or not checked. Never a failure.
+    findings: List[str] = []
+    weaknesses: List[Dict] = []
     exposures: List[Dict] = []
     ready: List[str] = []
     # The inventory per asset: every endpoint checked, ready or not. A ready
@@ -182,21 +176,16 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
             if line in exposure_lines:
                 # Reported once, as a high exposure (CVE output), never twice.
                 continue
-            findings.append(
-                finding_entry(report.asset_id, report.host, kind, line, details)
-            )
+            if kind in WEAKNESS_KINDS:
+                weaknesses.append(
+                    weakness_entry(report.asset_id, report.host, line, details)
+                )
+            else:
+                findings.append(line)
     for endpoint in not_checked:
         label = endpoint_label(endpoint)
         inventory(endpoint.asset_id, label, "not_checked")
-        findings.append(
-            finding_entry(
-                endpoint.asset_id,
-                endpoint.host,
-                KIND_NOT_CHECKED,
-                f"{label}: not checked (scan time limit reached)",
-                "",
-            )
-        )
+        findings.append(f"{label}: not checked (scan time limit reached)")
 
     reachable = [r for r in reports if r.reachable]
     if not reachable:
@@ -210,7 +199,8 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
     message = (
         f"TLS and post-quantum readiness: {len(reports)} endpoint(s) checked, "
         f"{len(ready)} post-quantum ready, {vulnerable_endpoints} vulnerable, "
-        f"{len(findings) + len(exposures)} finding(s)"
+        f"{len(exposures)} exposure(s), {len(weaknesses)} weakness(es), "
+        f"{len(findings)} note(s)"
     )
     if not_checked:
         message += f", {len(not_checked)} not checked (scan time limit reached)"
@@ -229,6 +219,7 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
         "by_asset": by_asset,
         "outputs": {
             FINDINGS_FIELD: findings,
+            WEAKNESSES_FIELD: weaknesses,
             EXPOSURES_FIELD: exposures,
             PQC_READY_FIELD: ready,
             ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
