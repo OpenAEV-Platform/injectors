@@ -23,6 +23,20 @@ def normalize_name(value: Optional[str]) -> str:
     return name
 
 
+# The host names the platform accepts as an asset hostname (RFC 1034 labels:
+# letters, digits and inner hyphens, dot-separated), so no underscore, space or
+# wildcard. A certificate name or a reverse DNS record can be any string.
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def is_hostname(value: Optional[str]) -> bool:
+    """True when ``value`` (already normalized) can be an asset hostname."""
+    return bool(value) and _HOSTNAME_RE.match(value) is not None
+
+
 def is_ip(value: Optional[str]) -> bool:
     try:
         ipaddress.ip_address((value or "").strip("[]"))
