@@ -1,6 +1,6 @@
 [project]
 name = "openaev-slack-injector"
-version = "3.261204.0"
+version = "3.261207.0"
 description = "An injector for Slack (Slack Web API, Block Kit)"
 readme = "README.md"
 authors = [
@@ -16,7 +16,7 @@ packages = [
 
 [tool.poetry.dependencies]
 requests = "^2.33.0"
-pyoaev = "3.261204.0"
+pyoaev = "3.261207.0"
 pydantic = "^2.11.3"
 pydantic-settings = "^2.11.0"
 
