@@ -2,7 +2,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import tls_pqc.helpers.manual_assets as manual_module
 import tls_pqc.openaev_tls_pqc as module
 from tls_pqc.contracts.tls_pqc_constants import (
     SECURITY_PLATFORM_NAME,
@@ -151,51 +150,58 @@ class TestSignatures(unittest.TestCase):
         instance.helper.injector_logger.warning.assert_called()
 
 
-def page(*rows):
-    return {"content": list(rows)}
-
-
 class TestManualAssets(unittest.TestCase):
     def test_exact_hostname_matches_one_asset(self):
         helper = MagicMock()
-        helper.api.http_post.return_value = page(
-            {"asset_id": "a1", "asset_name": "web", "asset_hostname": "WWW.test"}
-        )
+        helper.api.http_post.return_value = [
+            {"hostname": "www.test", "asset_id": "a1", "asset_name": "web"}
+        ]
 
-        matches = match_manual_hosts(helper, ["www.test", "192.0.2.1"])
+        matches = match_manual_hosts(helper, "inj-1", ["WWW.test", "192.0.2.1"])
 
         self.assertEqual(matches, {"www.test": MatchedAsset("a1", "web")})
-        # An IP address is never looked up as a hostname.
-        self.assertEqual(helper.api.http_post.call_count, 1)
-        path, kwargs = (
-            helper.api.http_post.call_args.args[0],
-            helper.api.http_post.call_args.kwargs,
+        # One call, on the inject's match (the launcher's access), never on
+        # the inventory search; an IP address is never sent as a hostname.
+        helper.api.http_post.assert_called_once_with(
+            "/injects/inj-1/assets/hostname-match",
+            post_data={"hostnames": ["www.test"]},
         )
-        self.assertEqual(path, manual_module.ASSETS_SEARCH_PATH)
-        flt = kwargs["post_data"]["filterGroup"]["filters"][0]
-        self.assertEqual(
-            (flt["key"], flt["operator"], flt["values"]),
-            ("asset_hostname", "eq", ["www.test"]),
-        )
+
+    def test_asset_the_launcher_cannot_see_is_not_matched(self):
+        # The platform leaves out an asset the launcher cannot see: the host
+        # stays a manual target.
+        helper = MagicMock()
+        helper.api.http_post.return_value = []
+
+        self.assertEqual(match_manual_hosts(helper, "inj-1", ["host-x.test"]), {})
 
     def test_ambiguous_or_unknown_host_stays_manual(self):
         helper = MagicMock()
-        helper.api.http_post.side_effect = [
-            page(
-                {"asset_id": "a1", "asset_hostname": "dup.test"},
-                {"asset_id": "a2", "asset_hostname": "dup.test"},
-            ),
-            page(),
+        helper.api.http_post.return_value = [
+            {"hostname": "dup.test", "asset_id": "a1"},
+            {"hostname": "dup.test", "asset_id": "a2"},
         ]
 
-        self.assertEqual(match_manual_hosts(helper, ["dup.test", "none.test"]), {})
+        self.assertEqual(
+            match_manual_hosts(helper, "inj-1", ["dup.test", "none.test"]), {}
+        )
 
-    def test_search_failure_leaves_host_unmatched(self):
+    def test_older_platform_leaves_hosts_unmatched_without_fallback(self):
         helper = MagicMock()
-        helper.api.http_post.side_effect = RuntimeError("403")
+        helper.api.http_post.side_effect = RuntimeError("404")
 
-        self.assertEqual(match_manual_hosts(helper, ["a.test"]), {})
+        self.assertEqual(match_manual_hosts(helper, "inj-1", ["a.test"]), {})
         helper.injector_logger.warning.assert_called_once()
+        # No second call: never a search of the inventory with the injector's
+        # own account.
+        self.assertEqual(helper.api.http_post.call_count, 1)
+
+    def test_only_ips_or_no_inject_never_calls_the_platform(self):
+        helper = MagicMock()
+
+        self.assertEqual(match_manual_hosts(helper, "inj-1", ["192.0.2.1"]), {})
+        self.assertEqual(match_manual_hosts(helper, "", ["a.test"]), {})
+        helper.api.http_post.assert_not_called()
 
     def test_attach(self):
         endpoints = [Endpoint("a.test", 443), Endpoint("b.test", 443)]
