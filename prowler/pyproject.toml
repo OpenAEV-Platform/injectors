@@ -1,6 +1,6 @@
 [project]
 name = "openaev-prowler-injector"
-version = "3.261207.0"
+version = "3.261207.1"
 description = "OpenAEV injector for Prowler cloud security assessments"
 readme = "README.md"
 authors = [
@@ -18,7 +18,7 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-pyoaev = "3.261207.0"
+pyoaev = "3.261207.1"
 pydantic = "^2.13.3"
 pydantic-settings = "^2.15.0"
 PyYAML = "^6.0.2"

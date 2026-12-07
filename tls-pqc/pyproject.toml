@@ -1,6 +1,6 @@
 [project]
 name = "openaev-tls-pqc-injector"
-version = "3.261207.0"
+version = "3.261207.1"
 description = "An injector checking TLS endpoints for post-quantum readiness"
 license = "Apache-2.0"
 readme = "README.md"
@@ -15,7 +15,7 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-pyoaev = "3.261207.0"
+pyoaev = "3.261207.1"
 pydantic = "^2.11.3"
 cryptography = "^46.0.0"
 

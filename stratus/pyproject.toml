@@ -1,6 +1,6 @@
 [project]
 name = "openaev-stratus-injector"
-version = "3.261207.0"
+version = "3.261207.1"
 description = "An injector for emulating cloud attacks (AWS, Azure, Entra ID, GCP, Kubernetes, EKS) via Stratus Red Team"
 license = "Apache-2.0"
 readme = "README.md"
@@ -15,7 +15,7 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-pyoaev = "3.261207.0"
+pyoaev = "3.261207.1"
 pydantic = "^2.11.3"
 
 [tool.poetry.dependencies.injector_common]
