@@ -532,7 +532,9 @@ class OpenAEVTlsPqc:
         """A manual host that is the hostname of exactly one asset is checked
         as that asset; the trace says so, and says that manual targets carry no
         per-target expectation."""
-        matches = match_manual_hosts(self.helper, [e.host for e in endpoints])
+        matches = match_manual_hosts(
+            self.helper, msg_data.inject_id, [e.host for e in endpoints]
+        )
         attached = attach_matched_assets(endpoints, matches)
         message = MANUAL_TARGETS_NOTE
         if matches:

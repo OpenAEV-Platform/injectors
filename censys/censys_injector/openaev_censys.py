@@ -154,11 +154,11 @@ class OpenAEVCensys:
 
             if contract_id == DOMAIN_DISCOVERY_CONTRACT:
                 result = run_domain_discovery(
-                    self.client, content, hostname_lookup(self.helper)
+                    self.client, content, hostname_lookup(self.helper, inject_id)
                 )
             elif contract_id == HOST_SEARCH_CONTRACT:
                 result = run_host_search(
-                    self.client, query, hostname_lookup(self.helper)
+                    self.client, query, hostname_lookup(self.helper, inject_id)
                 )
             elif contract_id == CERT_SEARCH_CONTRACT:
                 result = self.client.search_certificates(query)

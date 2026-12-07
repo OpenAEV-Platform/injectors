@@ -6,62 +6,62 @@ later run is matched to its assets by the hostname of each of its names. The
 TLS outputs (exposures and text notes) then carry asset_id, and OpenAEV attaches
 each finding to the asset it was observed on. A host never created as an asset
 (first discovery, Auto-Create off, out of scope) stays unlinked.
+
+The match is made by the platform, for the inject, with the access of the
+person who launched it: an asset that person cannot see is never returned, so
+its host stays unlinked. A platform without that endpoint matches nothing (a
+warning is logged); the injector never falls back to a search of the whole
+inventory with its own account.
 """
 
 from typing import Callable, Dict, Iterable, List
 
-from pyoaev.apis.inputs.search import Filter, FilterGroup, SearchPaginationInput
-
-ASSETS_SEARCH_PATH = "/assets/search"
-HOSTNAME_FILTER_KEY = "asset_hostname"
-
 # host name (lower case) -> the ids of the assets whose hostname is exactly it
 AssetLookup = Callable[[Iterable[str]], Dict[str, List[str]]]
 
-
-def _search_page(helper, host: str) -> List[Dict]:
-    search = SearchPaginationInput(
-        page=0,
-        size=5,
-        filter_group=FilterGroup(
-            mode="and",
-            filters=[
-                Filter(key=HOSTNAME_FILTER_KEY, mode="or", operator="eq", values=[host])
-            ],
-        ),
-        text_search=None,
-        sorts=None,
-    )
-    page = helper.api.http_post(ASSETS_SEARCH_PATH, post_data=search.to_dict())
-    if isinstance(page, dict):
-        return list(page.get("content") or [])
-    return []
+# Host names sent in one call (the platform accepts up to 1000).
+MATCH_CHUNK = 500
 
 
-def hostname_lookup(helper) -> AssetLookup:
-    """An AssetLookup on the platform's asset search. Best-effort: a failed
-    search leaves the host unmatched and is logged as a warning."""
+def hostname_match_path(inject_id: str) -> str:
+    """Host-name match of the platform for one inject, filtered by the access
+    of its launcher."""
+    return f"/injects/{inject_id}/assets/hostname-match"
+
+
+def hostname_lookup(helper, inject_id: str) -> AssetLookup:
+    """An AssetLookup on the platform's host-name match of the inject.
+    Best-effort: a failed match (an older platform included) leaves the hosts
+    unmatched and is logged as a warning."""
 
     def lookup(hosts: Iterable[str]) -> Dict[str, List[str]]:
+        wanted = [
+            host
+            for host in dict.fromkeys(h.strip().lower() for h in hosts if h)
+            if host
+        ]
         matches: Dict[str, List[str]] = {}
-        for host in dict.fromkeys(h.strip().lower() for h in hosts if h):
-            if not host:
-                continue
+        if not wanted or not inject_id:
+            return matches
+        for start in range(0, len(wanted), MATCH_CHUNK):
+            chunk = wanted[start : start + MATCH_CHUNK]
             try:
-                rows = _search_page(helper, host)
+                rows = helper.api.http_post(
+                    hostname_match_path(inject_id), post_data={"hostnames": chunk}
+                )
             except Exception as err:  # noqa: BLE001
                 helper.injector_logger.warning(
-                    f"Could not look up an asset with hostname '{host}': {err}"
+                    "Could not match the hosts to assets (the platform may not"
+                    f" support it yet), they stay unlinked: {err}"
                 )
-                continue
-            ids = [
-                row["asset_id"]
-                for row in rows
-                if str(row.get("asset_hostname") or "").lower() == host
-                and row.get("asset_id")
-            ]
-            if ids:
-                matches[host] = ids
+                return {}
+            for row in rows if isinstance(rows, list) else []:
+                host = str((row or {}).get("hostname") or "").lower()
+                asset_id = (row or {}).get("asset_id")
+                if host in chunk and asset_id:
+                    ids = matches.setdefault(host, [])
+                    if asset_id not in ids:
+                        ids.append(asset_id)
         return matches
 
     return lookup

@@ -5,18 +5,24 @@ manual host is scored against no asset. When a manual host name is exactly the
 hostname of one existing asset, the result is attached to that asset (its
 findings, its trace and its signatures); an ambiguous or unknown host stays a
 manual target.
+
+The match is made by the platform, for the inject, with the access of the
+person who launched it: an asset that person cannot see is never returned, so
+its host stays a manual target. A platform without that endpoint matches
+nothing (the hosts stay manual targets and a warning is logged); the injector
+never falls back to a search of the whole inventory with its own account.
 """
 
 from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Optional
 
-from pyoaev.apis.inputs.search import Filter, FilterGroup, SearchPaginationInput
 from tls_pqc.helpers.endpoints import Endpoint, is_ip
 
-# Unified asset search of the platform (every asset type: endpoints and web
-# assets); the filter key is the Asset hostname column.
-ASSETS_SEARCH_PATH = "/assets/search"
-HOSTNAME_FILTER_KEY = "asset_hostname"
+
+def hostname_match_path(inject_id: str) -> str:
+    """Host-name match of the platform for one inject, filtered by the access
+    of its launcher."""
+    return f"/injects/{inject_id}/assets/hostname-match"
 
 
 @dataclass(frozen=True)
@@ -25,53 +31,45 @@ class MatchedAsset:
     asset_name: Optional[str] = None
 
 
-def _search_page(helper, host: str) -> List[Dict]:
-    search = SearchPaginationInput(
-        page=0,
-        size=2,
-        filter_group=FilterGroup(
-            mode="and",
-            filters=[
-                Filter(key=HOSTNAME_FILTER_KEY, mode="or", operator="eq", values=[host])
-            ],
-        ),
-        text_search=None,
-        sorts=None,
-    )
-    page = helper.api.http_post(ASSETS_SEARCH_PATH, post_data=search.to_dict())
-    if isinstance(page, dict):
-        return list(page.get("content") or [])
-    return []
-
-
-def match_manual_hosts(helper, hosts: Iterable[str]) -> Dict[str, MatchedAsset]:
-    """Host name (lower case) -> the one asset whose hostname is exactly it.
+def match_manual_hosts(
+    helper, inject_id: str, hosts: Iterable[str]
+) -> Dict[str, MatchedAsset]:
+    """Host name (lower case) -> the one asset whose hostname is exactly it,
+    among the assets the launcher of the inject can see.
 
     IP addresses are skipped (an asset's hostname is a name). Best-effort: a
-    failed search leaves the host unmatched and is logged as a warning.
+    failed match (an older platform included) leaves every host unmatched and
+    is logged as a warning.
     """
-    matches: Dict[str, MatchedAsset] = {}
-    for host in dict.fromkeys(h.strip().lower() for h in hosts if h):
-        if not host or is_ip(host):
-            continue
-        try:
-            rows = _search_page(helper, host)
-        except Exception as err:  # noqa: BLE001
-            helper.injector_logger.warning(
-                f"Could not look up an asset with hostname '{host}': {err}"
-            )
-            continue
-        exact = [
-            row
-            for row in rows
-            if str(row.get("asset_hostname") or "").lower() == host
-            and row.get("asset_id")
-        ]
-        if len(exact) == 1:
-            matches[host] = MatchedAsset(
-                asset_id=exact[0]["asset_id"], asset_name=exact[0].get("asset_name")
-            )
-    return matches
+    wanted = [
+        host
+        for host in dict.fromkeys(h.strip().lower() for h in hosts if h)
+        if host and not is_ip(host)
+    ]
+    if not wanted or not inject_id:
+        return {}
+    try:
+        rows = helper.api.http_post(
+            hostname_match_path(inject_id), post_data={"hostnames": wanted}
+        )
+    except Exception as err:  # noqa: BLE001
+        helper.injector_logger.warning(
+            "Could not match the manual hosts to assets (the platform may not"
+            f" support it yet), they stay manual targets: {err}"
+        )
+        return {}
+    by_host: Dict[str, List[Dict]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        host = str((row or {}).get("hostname") or "").lower()
+        if host in wanted and row.get("asset_id"):
+            by_host.setdefault(host, []).append(row)
+    return {
+        host: MatchedAsset(
+            asset_id=found[0]["asset_id"], asset_name=found[0].get("asset_name")
+        )
+        for host, found in by_host.items()
+        if len(found) == 1
+    }
 
 
 def attach_matched_assets(
