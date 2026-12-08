@@ -5,18 +5,14 @@ Feature: Executable Prowler contract infrastructure and route catalog
   Scenario: A minimal subclass builds one provider-specific OpenAEV contract
     Given a concrete AWS test subclass with fixed identifiers
     When it builds its OpenAEV contract
-    Then the contract uses the subclass identifiers and exact ordered AWS input fields
-    And credential labels state that their current boundary is plaintext
-    And the endpoint URL is an optional single-line field with a clear label
-    And the session token remains optional while all other AWS fields are mandatory
-    And no credential field has a default
+    Then the contract uses the subclass identifiers
+    And its only field is the unconditional, mandatory credential picker
 
   Scenario Outline: Provider form input becomes the exact strict provider model
     Given a concrete test subclass for "<provider>"
-    And valid form input for that provider
+    And a credential reference attached to the inject
     When the subclass parses the form input
-    Then the result is the CHK.002 "<provider>" model
-    And credential values are SecretStr-backed immediately
+    Then the result is the CHK.002 "<provider>" model holding the credential reference
 
     Examples:
       | provider   |
@@ -25,37 +21,15 @@ Feature: Executable Prowler contract infrastructure and route catalog
       | gcp        |
       | kubernetes |
 
-  Scenario: The AWS endpoint URL is validated by the strict provider model
+  Scenario: An inject without a credential reference is rejected
     Given a concrete AWS test subclass
-    When it parses form input with a valid endpoint URL
-    Then the endpoint URL is preserved in the AWS provider model
-    But an invalid endpoint URL is rejected with a structured contract input error
-
-  Scenario Outline: Empty optional AWS form controls are omitted
-    Given a concrete AWS test subclass
-    And its form input contains an empty "<field>" control
-    When the subclass parses the form input
-    Then the optional value is absent from the strict AWS provider model
-    And client adaptation omits its environment variable
-    And the original form mapping remains unchanged
-
-    Examples:
-      | field                |
-      | aws_session_token    |
-      | aws_endpoint_url     |
-      | both optional fields |
+    When it parses form input without an attached credential reference
+    Then a structured contract input error reports the credential reference as missing
 
   # ---- Constraints identified ----
 
-  Scenario: Empty optional AWS normalization is limited to the form boundary
-    Given direct strict-model input and AWS form input with non-empty invalid values
-    When those inputs are validated
-    Then direct model validation still rejects empty optional strings
-    And whitespace-only, malformed non-string, and required blank form values remain invalid
-    And valid non-empty optional values are preserved exactly
-
   Scenario: Invalid form input reports only safe structure
-    Given form input containing a credential marker and a cross-provider field
+    Given form input containing a plaintext credential marker and a cross-provider field
     When the AWS test subclass parses the form input
     Then a structured contract input error identifies validation locations
     And neither the exception nor its structured details contain the marker
@@ -139,7 +113,6 @@ Feature: Executable Prowler contract infrastructure and route catalog
     When the runtime prepares the existing safe ERROR callback
     Then missing or non-mapping form content is invalid input with no issues
     And input diagnostics contain only capped, normalized, value-free issue locations and types
-    And a real malformed AWS account receives exact bounded account guidance
     And forged or unknown input issues receive generic bounded guidance
     And assessment diagnostics classify once with a fixed failure summary distinct from fixed operator guidance
     And known execution and output failures expose typed executable checks whenever command configuration is available

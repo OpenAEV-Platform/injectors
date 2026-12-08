@@ -128,14 +128,14 @@ poetry run python -m stratus.openaev_stratus
 
 Once started, the injector registers its contracts with OpenAEV and waits for jobs. Add a Stratus inject to a scenario
 or atomic testing, pick the technique contract for the platform you want to test (or the platform's "Detonate a custom
-Stratus technique" contract), fill in the platform credentials, then play it: the detonation result is attached to the
-inject once it completes.
+Stratus technique" contract), select a credential, then play it: the detonation result is attached to the inject once it
+completes.
 
 ## Inject contracts
 
 The injector exposes two families of contracts, all under the `Stratus Red Team` label and the `CLOUD` security domain.
-Every contract carries its platform's credential fields (see [Supported platforms](#supported-platforms)) and
-predefined detection / prevention expectations (score 100 each).
+Every contract carries a credential picker (see [Credential reference](#credential-reference)) and predefined
+detection / prevention expectations (score 100 each).
 
 - **One contract per Stratus technique** (99 in the pinned release). The technique is fixed by the contract - the
   operator only provides the platform credentials - and the contract is tagged with the technique's MITRE ATT&CK
@@ -150,45 +150,32 @@ detonated `technique` id as a structured output.
 
 ## Supported platforms
 
-Each technique belongs to one platform, which determines the credential fields shown on the contract. Credentials are
-provided per inject; secrets that Stratus reads from disk (the GCP service account key, the kubeconfig) are written to a
-temporary file only for the detonation, restricted to the owner (`0600`), and removed afterwards (including on the
-failure path). Credentials are never persisted in `config.yml` / `.env` and never logged.
-
-| Platform              | Credential fields                                                                            |
-|-----------------------|----------------------------------------------------------------------------------------------|
-| AWS                   | Access key ID, secret access key, optional session token, region (default `us-east-1`)       |
-| Azure                 | Tenant ID, subscription ID, service principal client ID, client secret                       |
-| Entra ID              | Tenant ID, application (client) ID, client secret, optional subscription ID                  |
-| Google Cloud Platform | Project ID, service account key (JSON, materialized to a temp file for the run)              |
-| Kubernetes            | Kubeconfig (YAML, materialized to a temp file for the run)                                    |
-| Amazon EKS            | AWS access key ID, secret access key, optional session token, region                         |
+Each technique belongs to one platform, which determines the credential types the picker offers on the contract. The
+credentials are never typed into the inject: they come from a credential stored on the platform (see
+[Credential reference](#credential-reference)), never persisted in `config.yml` / `.env`, and never logged.
 
 ## Credential reference
 
-Instead of typing secrets into the inject, a contract can use a credential stored on the platform. Every contract of a
-platform with a credential type starts with a **Credentials** select: **Credential manager** (the default) or
-**<platform> - manual credentials**. The inject form shows either the credential picker or the credential fields,
-never both: it can only react to a select, not to the picker itself.
+Every contract carries one **credential picker**, always shown and required. The injector resolves the credential just
+in time, after acknowledging the job and before reporting its result, through the platform resolution endpoint,
+presenting the authorisation code received with the job. The injector token therefore needs the
+`RESOLVE_INJECT_SECRET` capability. The host credential variables of the injector (`AWS_*`, `AZURE_*`, `ARM_*`,
+`GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`, `KUBECONFIG`) are not passed to Stratus. The region, project and subscription
+come from the credential only: without a region, the Stratus default `us-east-1` applies; without a required
+subscription or project, the execution ends in `ERROR` asking to set it on the credential. An inject without a
+selected credential ends in `ERROR`.
 
-- **Credential manager**: the credential picker is shown and required, the credential fields are hidden. The injector
-  resolves the credential just in time, after acknowledging the job and before reporting its result, through the
-  platform resolution endpoint, presenting the authorisation code received with the job. The injector token therefore
-  needs the `RESOLVE_INJECT_SECRET` capability. Inject credential fields are ignored, even if filled, and the host
-  credential variables of the injector (`AWS_*`, `AZURE_*`, `ARM_*`, `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`,
-  `KUBECONFIG`) are not passed to Stratus either. The region, project and subscription come from the credential only:
-  without a region, the Stratus default `us-east-1` applies; without a required subscription or project, the execution
-  ends in `ERROR` asking to set it on the credential. Without a selected credential, the execution ends in `ERROR`.
-- **Manual credentials**: the credential fields are shown and required, and the inject runs from them as before. A
-  credential picked before switching to manual credentials is ignored and never resolved.
-- **Kubernetes**: no credential type applies, so there is no select and the kubeconfig is required.
-
-| Platform              | Accepted credential types                                                   |
+| Platform              | Credential types offered by the picker                                      |
 |-----------------------|-----------------------------------------------------------------------------|
 | AWS, Amazon EKS       | AWS access key, AWS assume role                                             |
-| Azure, Entra ID       | Azure service principal, Azure managed identity                             |
+| Azure                 | Azure service principal, Azure managed identity                             |
+| Entra ID              | Every credential (the picker is not filtered); an Azure credential is used  |
 | Google Cloud Platform | GCP service account, GCP OAuth2                                             |
-| Kubernetes            | None: a kubeconfig is required, a credential reference ends in an error     |
+| Kubernetes            | Every credential (the picker is not filtered)                               |
+
+No credential type maps to Kubernetes: the picker lists every credential and the user picks one suited to their
+installation. The resolved credential is not checked against a type for this platform, and the execution ends in
+`ERROR` when its secret type cannot be handed over to Stratus.
 
 The resolved secret only lives for the detonation: it is exposed to Stratus through environment variables and, when the
 SDK reads it from disk (AWS assume role profile, GCP key), files in a private temporary directory removed afterwards,
@@ -209,8 +196,8 @@ message in the execution trace:
 
 Stratus checks its authentication against the target platform before warming up the technique, and prints nothing
 when the check passes. The injector reads that check from the Stratus output and, when it passed, logs it and adds an
-`INFO` prerequisite check trace naming the platform and the credential source (the credential reference id and type, or
-the inject credential fields) - never a secret value. A failed check ends the execution in `ERROR` with
+`INFO` prerequisite check trace naming the platform and the credential source (the credential reference id and type) -
+never a secret value. A failed check ends the execution in `ERROR` with
 `Authentication against <platform> failed: <reason>`.
 
 For Azure and Google Cloud, the Stratus check only loads the credentials without contacting the cloud, so the trace says
@@ -219,8 +206,8 @@ so: the credentials are only confirmed by the detonation itself.
 ## Target selection
 
 This injector does not target OpenAEV assets. The "target" of every inject is the cloud account reached through the
-credentials carried by the inject itself. The injector builds the Stratus process environment from those credentials
-(direct environment variables, or a temp file for file-based secrets) for the duration of the detonation only.
+credential selected on the inject. The injector builds the Stratus process environment from that credential (direct
+environment variables, or a temp file for file-based secrets) for the duration of the detonation only.
 
 As a result, there is no asset / asset-group / manual selector and no target-property mapping. The blast radius of each
 inject is whatever the supplied credentials are entitled to do on the target platform.
@@ -231,7 +218,7 @@ inject is whatever the supplied credentials are entitled to do on the target pla
 flowchart LR
     O[OpenAEV inject] -->|job via RabbitMQ| I(Stratus injector)
     I -->|resolve platform + technique| R[Contract registry]
-    I -->|per-inject credentials| E[Process environment]
+    I -->|referenced credential| E[Process environment]
     I -->|stratus detonate --cleanup| S[Stratus Red Team CLI]
     S -->|warm-up + detonate + cleanup| C[Cloud account]
     S -->|result| I
@@ -240,8 +227,7 @@ flowchart LR
 
 On each job the injector acknowledges reception, resolves the platform and technique from the contract id (or from the
 inject content for a custom contract), builds the Stratus process environment from the referenced credential (see
-[Credential reference](#credential-reference)) or else from the per-inject credential fields, and
-detonates the technique with `--cleanup` (a 15-minute timeout covers the Terraform warm-up). It then reports
+[Credential reference](#credential-reference)), and detonates the technique with `--cleanup` (a 15-minute timeout covers the Terraform warm-up). It then reports
 `SUCCESS` / `ERROR` to the platform; the detection and prevention expectations are scored by the relevant runtime
 detection collectors. Materialized secret files are always removed afterwards, including on the failure path.
 

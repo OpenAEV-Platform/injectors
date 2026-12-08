@@ -1,9 +1,8 @@
 import json
 import os
-import tempfile
 import time
 from importlib.resources import files
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from pyoaev.credential import (
     AwsAssumeRoleSecret,
@@ -15,6 +14,7 @@ from pyoaev.credential import (
     ResolvedSecret,
     get_credential_attachment,
     materialize,
+    parse_resolved_secret,
     resolve_credential_attachment,
 )
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
@@ -30,25 +30,12 @@ from injector_common.stratus_executor import (
 from stratus.configuration.config_loader import ConfigLoader
 from stratus.contracts import (
     CONTRACT_REGISTRY,
-    CREDENTIAL_SOURCE_KEY,
-    CREDENTIAL_SOURCE_VALUES,
     CUSTOM_TECHNIQUE_FIELD_KEY,
-    MANUAL_CREDENTIALS,
-    PLATFORMS,
     PlatformSpec,
     ResolvedContract,
 )
 
 ICON_PATH = "img/icon-stratus.png"
-
-# Provider whose credential type a platform expects from a credential reference,
-# looked up in the pyoaev mapping shared with the contract field (see
-# ``PlatformSpec.credential_provider``).
-CREDENTIAL_PROVIDER_BY_PLATFORM = {
-    platform.key: platform.credential_provider
-    for platform in PLATFORMS
-    if platform.credential_provider is not None
-}
 
 # Platform names as printed by the Stratus authentication check.
 AUTH_PLATFORM_LABELS = {
@@ -96,16 +83,9 @@ AZURE_MANAGED_IDENTITY_VARIABLES = (
     "AZURE_TENANT_ID",
 )
 
-LEGACY_CREDENTIAL_SOURCE = "the inject credential fields"
-
 CREDENTIAL_MISSING_MESSAGE = (
-    "No credential is selected on this inject, which uses the credential manager. "
-    "Select a credential on the inject, or choose manual credentials, then run it "
-    "again."
-)
-CREDENTIAL_SOURCE_INVALID_MESSAGE = (
-    "Choose the credential manager or manual credentials in the 'Credentials' "
-    "field of the inject, then run it again."
+    "No credential is selected on this inject. Select a credential on the inject, "
+    "then run it again."
 )
 
 
@@ -146,91 +126,32 @@ class OpenAEVStratus:
             supplied = supplied.strip()
         return supplied or None
 
-    @staticmethod
-    def _build_env(
-        platform: PlatformSpec, content: Dict
-    ) -> Tuple[Dict[str, str], List[str]]:
-        """Build the Stratus process environment for the target platform.
-
-        Returns the environment mapping and the list of temp files created for
-        materialized secrets so the caller can remove them after detonation.
-        """
-        env: Dict[str, str] = {}
-        temp_files: List[str] = []
-        try:
-            for cred in platform.cred_fields:
-                raw = content.get(cred.key)
-                value = raw.strip() if isinstance(raw, str) else raw
-                if not value:
-                    if cred.mandatory:
-                        raise ValueError(f"'{cred.label}' is required")
-                    if cred.default is not None:
-                        value = cred.default
-                    else:
-                        continue
-
-                if cred.as_file_env:
-                    with tempfile.NamedTemporaryFile(
-                        mode="w", suffix=cred.file_suffix, delete=False
-                    ) as handle:
-                        handle.write(value)
-                        path = handle.name
-                    temp_files.append(path)
-                    if cred.file_mode is not None:
-                        os.chmod(path, cred.file_mode)
-                    env[cred.as_file_env] = path
-                else:
-                    for env_var in cred.env_vars:
-                        env[env_var] = value
-        except Exception:
-            # Never leave a secret temp file behind if wiring fails partway
-            # (e.g. a later mandatory field is missing after an earlier secret
-            # was already materialized to disk).
-            for path in temp_files:
-                if os.path.exists(path):
-                    os.remove(path)
-            raise
-        return env, temp_files
-
-    @staticmethod
-    def _uses_manual_credentials(
-        platform: PlatformSpec, content: Dict
-    ) -> Optional[bool]:
-        """Return whether the inject selects manual credentials.
-
-        ``None`` for a platform without a credential type, which has no
-        credential source select: its credentials are the inject fields.
-        """
-        if platform.credential_provider is None:
-            return None
-        submitted = content.get(CREDENTIAL_SOURCE_KEY)
-        if isinstance(submitted, list) and len(submitted) == 1:
-            submitted = submitted[0]
-        if submitted not in CREDENTIAL_SOURCE_VALUES:
-            raise ValueError(CREDENTIAL_SOURCE_INVALID_MESSAGE)
-        return submitted == MANUAL_CREDENTIALS
-
     def _resolve_credential(
         self, inject_id: str, data: Dict, platform: PlatformSpec
-    ) -> Optional[Tuple[str, ResolvedSecret]]:
-        """Resolve the credential referenced by the job, if any.
+    ) -> Tuple[str, ResolvedSecret]:
+        """Resolve the credential referenced by the job.
 
-        Returns ``None`` when the job carries no credential reference: the
-        legacy credential fields of the inject are then used. Otherwise returns
-        the reference id with its resolved secret.
+        Returns the reference id with its resolved secret. A job without a
+        credential reference ends the execution: the credential is the only
+        source of the cloud credentials.
         """
         attachment = get_credential_attachment(data)
         if attachment is None:
-            return None
-        provider = CREDENTIAL_PROVIDER_BY_PLATFORM.get(platform.key)
-        if provider is None:
-            # Fail before resolving: the secret is never fetched for nothing.
-            raise CredentialResolutionError(
-                CredentialErrorCode.CREDENTIAL_INCOMPATIBLE, attachment.reference
+            raise ValueError(CREDENTIAL_MISSING_MESSAGE)
+        if platform.credential_type_checked:
+            credential = resolve_credential_attachment(
+                self.helper.api, inject_id, attachment, platform.credential_provider
             )
-        credential = resolve_credential_attachment(
-            self.helper.api, inject_id, attachment, provider
-        )
+        else:
+            # No credential type maps to this platform (Kubernetes): the user
+            # picked any credential, and only the materialization of its secret
+            # type can reject it.
+            credential = parse_resolved_secret(
+                self.helper.api.inject.resolve_attachment_secret(
+                    inject_id, attachment.reference, attachment.authorisation_code
+                ),
+                reference=attachment.reference,
+            )
         self.helper.injector_logger.info(
             f"Credential reference {attachment.reference} resolved "
             f"({credential.secret_type.value}) for inject {inject_id}"
@@ -262,22 +183,19 @@ class OpenAEVStratus:
     ) -> Dict[str, str]:
         """Defaults of the scope values the resolved credential omits.
 
-        With the credential manager, the region, subscription, and project come
-        from the credential only: the inject fields are hidden. A required one
-        the credential lacks, with no default, ends the execution.
+        The region, subscription, and project come from the credential only. A
+        required one the credential lacks, with no default, ends the execution.
         """
         env: Dict[str, str] = {}
-        for cred in platform.cred_fields:
-            if cred.reference_attribute is None or getattr(
-                credential, cred.reference_attribute, None
-            ):
+        for scope in platform.scope:
+            if getattr(credential, scope.attribute, None):
                 continue
-            if cred.default is not None:
-                for env_var in cred.env_vars:
-                    env[env_var] = cred.default
-            elif cred.mandatory:
+            if scope.default is not None:
+                for env_var in scope.env_vars:
+                    env[env_var] = scope.default
+            elif scope.mandatory:
                 raise ValueError(
-                    f"The credential {reference} has no {cred.label}. Set it on the "
+                    f"The credential {reference} has no {scope.label}. Set it on the "
                     "credential, then run it again."
                 )
         return env
@@ -295,13 +213,18 @@ class OpenAEVStratus:
         be removed afterwards. A cleanup failure after the detonation ran does
         not hide its result; it is still raised when the detonation did not run.
         """
+        if not platform.credential_type_checked:
+            # No secret type carries a Kubernetes kubeconfig yet: whatever the
+            # user picked cannot authenticate against the cluster.
+            raise CredentialResolutionError(
+                CredentialErrorCode.CREDENTIAL_INCOMPATIBLE, reference
+            )
         result: Optional[StratusResult] = None
         default_env = self._reference_default_env(platform, reference, credential)
         try:
-            # The legacy credential fields are not read at all, and the host
-            # credentials are not inherited: the resolved credential is the only
-            # one Stratus can use, apart from the host identity it names as its
-            # source.
+            # The host credentials are not inherited: the resolved credential is
+            # the only one Stratus can use, apart from the host identity it names
+            # as its source.
             with materialize(credential, reference=reference) as materialized:
                 env = {
                     **self._host_identity_env(credential),
@@ -367,7 +290,6 @@ class OpenAEVStratus:
             inject_id=inject_id, data={"tracking_total_count": 1}
         )
 
-        temp_files: List[str] = []
         try:
             resolved = self._resolve_contract(data)
             content = DataHelpers.get_content(data)
@@ -376,30 +298,16 @@ class OpenAEVStratus:
                 raise ValueError("No Stratus technique id provided")
 
             # Resolved just in time, after the reception and before the callback,
-            # while the inject is in progress. With manual credentials, a
-            # credential still attached to the inject is ignored.
-            manual = self._uses_manual_credentials(resolved.platform, content)
-            referenced = (
-                None
-                if manual
-                else self._resolve_credential(inject_id, data, resolved.platform)
+            # while the inject is in progress.
+            reference, credential = self._resolve_credential(
+                inject_id, data, resolved.platform
             )
-            if referenced is None and manual is False:
-                raise ValueError(CREDENTIAL_MISSING_MESSAGE)
-            cleanup_failed = False
-            if referenced is None:
-                source = LEGACY_CREDENTIAL_SOURCE
-                env, temp_files = self._build_env(resolved.platform, content)
-                result = self.stratus.detonate(technique_id, env=env, cleanup=True)
-            else:
-                reference, credential = referenced
-                source = (
-                    f"credential reference {reference} "
-                    f"({credential.secret_type.value})"
-                )
-                result, cleanup_failed = self._detonate_with_credential(
-                    technique_id, resolved.platform, reference, credential
-                )
+            source = (
+                f"credential reference {reference} ({credential.secret_type.value})"
+            )
+            result, cleanup_failed = self._detonate_with_credential(
+                technique_id, resolved.platform, reference, credential
+            )
 
             self._report_authentication(inject_id, result, source, start)
             if cleanup_failed:
@@ -445,10 +353,6 @@ class OpenAEVStratus:
                     "execution_action": "complete",
                 },
             )
-        finally:
-            for path in temp_files:
-                if os.path.exists(path):
-                    os.remove(path)
 
     def start(self):
         self.helper.injector_logger.info("Starting Stratus Red Team injector...")

@@ -7,19 +7,19 @@ Feature: CHK.009 GCP base provider
     When the default contracts are serialized
     Then exactly three contracts are registered in canonical order
     And the GCP UUIDv5 and external ID are stable
-    And it inherits the GCP fields and shared outputs
+    And its only field is the credential picker and it inherits the shared outputs
 
   Scenario: Invalid GCP input is rejected locally
-    Given a blank service-account or project value
+    Given a form carrying a service-account or project value, or no credential reference
     When the GCP contract parses the form
     Then it rejects the request without authenticating or dispatching Prowler
 
   Scenario: Valid GCP input requests the complete provider scope
-    Given complete GCP service-account credentials and a project
+    Given a resolved GCP service-account credential that provides the project
     When the GCP contract executes
     Then the client is invoked exactly once
-    And one temporary JSON credential lease exists during fake engine execution
-    And the lease is cleaned after execution
+    And one temporary JSON credential file exists during fake engine execution
+    And the file is cleaned after execution
     And no service, check, or compliance narrowing is present
 
   Scenario: Only normalized GCP findings are emitted
@@ -37,7 +37,7 @@ Feature: CHK.009 GCP base provider
     And credentials and process internals are absent
 
   Scenario: OpenAEV runtime failure is safe
-    Given an invalid GCP injection containing secret canaries
+    Given a GCP injection without a credential reference and containing secret canaries
     When the injector receives the message
     Then no Prowler request is made
     And one ERROR callback contains no secret canary

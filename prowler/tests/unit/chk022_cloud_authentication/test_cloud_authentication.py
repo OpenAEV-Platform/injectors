@@ -39,8 +39,8 @@ ATTACHMENTS = {
 }
 ACCOUNT = "123456789012"
 OTHER_ACCOUNT = "210987654321"
-# With a credential reference: the region comes from the credential.
-AWS_FORM = {"aws_account_id": ACCOUNT}
+# The form holds no provider field: everything comes from the credential.
+AWS_FORM: dict[str, str] = {}
 AWS_ACCESS_KEY = {
     "type": "AWS_ACCESS_KEY",
     "value": {
@@ -246,6 +246,14 @@ def _helper(payload: dict[str, Any] | None = None) -> Mock:
     return helper
 
 
+def _with_account(payload: dict[str, Any], account: str) -> dict[str, Any]:
+    """Copy of a resolved AWS secret that carries its own account."""
+    return {
+        "type": payload["type"],
+        "value": {**payload["value"], "aws_account_id": account},
+    }
+
+
 def test_authentication_is_traced_before_the_terminal_callback() -> None:
     helper = _helper(AWS_ACCESS_KEY)
 
@@ -268,17 +276,16 @@ def test_authentication_is_traced_before_the_terminal_callback() -> None:
     assert "[PROWLER_INJECTOR] - Referenced credential resolved" in info_messages
 
 
-def test_legacy_path_names_the_inject_fields() -> None:
-    legacy = {
-        "aws_account_id": ACCOUNT,
-        "aws_region": "eu-west-1",
-        "aws_access_key_id": "K",
-        "aws_secret_access_key": "S",
-    }
+def test_an_inject_without_a_credential_ends_in_error_before_the_scan() -> None:
+    helper = _helper()
 
-    auth, _terminal = _process(_helper(), legacy, stdout=_aws_box())
+    (terminal,) = _process(helper, AWS_FORM, stdout=_aws_box())
 
-    assert auth["execution_message"].endswith("with the inject credential fields")
+    assert terminal["execution_status"] == "ERROR"
+    assert _Contract.executed == []
+    assert "Error code: invalid_input" in terminal["execution_message"]
+    assert "Credential is required." in terminal["execution_message"]
+    helper.api.inject.resolve_attachment_secret.assert_not_called()
 
 
 def test_authentication_is_traced_even_when_the_scan_fails_afterwards() -> None:
@@ -301,7 +308,7 @@ def test_no_box_sends_no_authentication_trace() -> None:
 
 
 def test_other_authenticated_account_is_a_warning() -> None:
-    helper = _helper(AWS_ACCESS_KEY)
+    helper = _helper(_with_account(AWS_ACCESS_KEY, ACCOUNT))
 
     auth, warning, terminal = _process(
         helper, AWS_FORM, attachments=ATTACHMENTS, stdout=_aws_box(OTHER_ACCOUNT)
@@ -310,16 +317,50 @@ def test_other_authenticated_account_is_a_warning() -> None:
     assert auth["execution_status"] == "INFO"
     assert warning["execution_status"] == "WARNING"
     assert warning["execution_action"] == "prerequisite_check"
+    assert f"not the AWS account {ACCOUNT} set on the credential" in (
+        warning["execution_message"]
+    )
     assert OTHER_ACCOUNT in warning["execution_message"]
-    assert ACCOUNT in warning["execution_message"]
     assert terminal["execution_status"] == "SUCCESS"
     warnings = [call.args[0] for call in helper.injector_logger.warning.mock_calls]
     assert "[PROWLER_INJECTOR] - Authenticated AWS account mismatch" in warnings
 
 
+def test_authenticated_account_of_the_credential_is_not_a_warning() -> None:
+    callbacks = _process(
+        _helper(_with_account(AWS_ACCESS_KEY, OTHER_ACCOUNT)),
+        AWS_FORM,
+        attachments=ATTACHMENTS,
+        stdout=_aws_box(OTHER_ACCOUNT),
+    )
+
+    assert [payload["execution_status"] for payload in callbacks] == [
+        "INFO",
+        "SUCCESS",
+    ]
+
+
+def test_credential_without_account_is_never_a_mismatch() -> None:
+    callbacks = _process(
+        _helper(AWS_ACCESS_KEY),
+        AWS_FORM,
+        attachments=ATTACHMENTS,
+        stdout=_aws_box(OTHER_ACCOUNT),
+    )
+
+    assert [payload["execution_status"] for payload in callbacks] == [
+        "INFO",
+        "SUCCESS",
+    ]
+    (executed,) = _Contract.executed
+    assert executed.effective_aws_account_id is None
+
+
 def test_assume_role_of_another_account_is_rejected_before_the_scan() -> None:
     (terminal,) = _process(
-        _helper(_assume_role(OTHER_ACCOUNT)), AWS_FORM, attachments=ATTACHMENTS
+        _helper(_with_account(_assume_role(OTHER_ACCOUNT), ACCOUNT)),
+        AWS_FORM,
+        attachments=ATTACHMENTS,
     )
 
     assert terminal["execution_status"] == "ERROR"
@@ -327,26 +368,31 @@ def test_assume_role_of_another_account_is_rejected_before_the_scan() -> None:
     assert "CREDENTIAL_ACCOUNT_MISMATCH" in terminal["execution_message"]
     assert OTHER_ACCOUNT in terminal["execution_message"]
     assert ACCOUNT in terminal["execution_message"]
+    # The trace wraps long lines: only the phrase start is stable.
+    assert "set on the" in terminal["execution_message"]
 
 
-def test_assume_role_of_the_inject_account_runs() -> None:
+def test_assume_role_of_the_credential_account_runs() -> None:
     callbacks = _process(
-        _helper(_assume_role(ACCOUNT)), AWS_FORM, attachments=ATTACHMENTS
+        _helper(_with_account(_assume_role(ACCOUNT), ACCOUNT)),
+        AWS_FORM,
+        attachments=ATTACHMENTS,
     )
 
     assert callbacks[-1]["execution_status"] == "SUCCESS"
     assert len(_Contract.executed) == 1
 
 
-def _with_account(payload: dict[str, Any], account: str) -> dict[str, Any]:
-    """Copy of a resolved AWS secret that carries its own account."""
-    return {
-        "type": payload["type"],
-        "value": {**payload["value"], "aws_account_id": account},
-    }
+def test_assume_role_without_a_credential_account_is_not_checked() -> None:
+    callbacks = _process(
+        _helper(_assume_role(OTHER_ACCOUNT)), AWS_FORM, attachments=ATTACHMENTS
+    )
+
+    assert callbacks[-1]["execution_status"] == "SUCCESS"
+    assert len(_Contract.executed) == 1
 
 
-def test_account_of_the_credential_wins_over_the_form_account() -> None:
+def test_account_of_the_credential_is_reported_as_is() -> None:
     callbacks = _process(
         _helper(_with_account(_assume_role(OTHER_ACCOUNT), OTHER_ACCOUNT)),
         AWS_FORM,
@@ -355,55 +401,12 @@ def test_account_of_the_credential_wins_over_the_form_account() -> None:
 
     assert callbacks[-1]["execution_status"] == "SUCCESS"
     (executed,) = _Contract.executed
-    assert executed.aws_account_id == ACCOUNT
     assert executed.effective_aws_account_id == OTHER_ACCOUNT
     assert _Contract().safe_request_info(executed)["account"] == OTHER_ACCOUNT
     assert executed.safe_log_metadata()["aws_account_id"] == OTHER_ACCOUNT
 
 
-def test_assume_role_is_checked_against_the_account_of_the_credential() -> None:
-    # The role belongs to the account of the form, not to the one of the
-    # credential: the credential account is the expected one.
-    (terminal,) = _process(
-        _helper(_with_account(_assume_role(ACCOUNT), OTHER_ACCOUNT)),
-        AWS_FORM,
-        attachments=ATTACHMENTS,
-    )
-
-    assert terminal["execution_status"] == "ERROR"
-    assert _Contract.executed == []
-    assert "CREDENTIAL_ACCOUNT_MISMATCH" in terminal["execution_message"]
-    assert OTHER_ACCOUNT in terminal["execution_message"]
-
-
-def test_authenticated_account_is_compared_with_the_credential_account() -> None:
-    helper = _helper(_with_account(AWS_ACCESS_KEY, OTHER_ACCOUNT))
-
-    callbacks = _process(
-        helper, AWS_FORM, attachments=ATTACHMENTS, stdout=_aws_box(OTHER_ACCOUNT)
-    )
-
-    # The form account differs, but only the credential one is expected.
-    assert [payload["execution_status"] for payload in callbacks] == [
-        "INFO",
-        "SUCCESS",
-    ]
-
-
-def test_other_authenticated_account_warns_with_the_credential_account() -> None:
-    helper = _helper(_with_account(AWS_ACCESS_KEY, OTHER_ACCOUNT))
-
-    _auth, warning, _terminal = _process(
-        helper, AWS_FORM, attachments=ATTACHMENTS, stdout=_aws_box(ACCOUNT)
-    )
-
-    assert warning["execution_status"] == "WARNING"
-    assert f"not the AWS account {OTHER_ACCOUNT} set on this inject" in (
-        warning["execution_message"]
-    )
-
-
-def test_account_of_the_credential_is_not_checked_against_the_form_pattern() -> None:
+def test_account_of_the_credential_has_no_format_constraint() -> None:
     callbacks = _process(
         _helper(_with_account(AWS_ACCESS_KEY, "mock-account")),
         AWS_FORM,
@@ -415,18 +418,7 @@ def test_account_of_the_credential_is_not_checked_against_the_form_pattern() -> 
     assert executed.effective_aws_account_id == "mock-account"
 
 
-@pytest.mark.parametrize(
-    "form",
-    (
-        {"aws_account_id": "ACCOUNT-CANARY"},
-        {"aws_account_id": ""},
-        {},
-        {"aws_account_id": "ACCOUNT-CANARY", "aws_endpoint_url": "not a url"},
-    ),
-)
-def test_invalid_form_values_are_ignored_when_the_credential_has_them(
-    form: dict[str, str],
-) -> None:
+def test_account_and_endpoint_come_from_the_credential() -> None:
     payload = {
         "type": "AWS_ACCESS_KEY",
         "value": {
@@ -436,55 +428,12 @@ def test_invalid_form_values_are_ignored_when_the_credential_has_them(
         },
     }
 
-    callbacks = _process(_helper(payload), form, attachments=ATTACHMENTS)
+    callbacks = _process(_helper(payload), AWS_FORM, attachments=ATTACHMENTS)
 
     assert callbacks[-1]["execution_status"] == "SUCCESS"
     (executed,) = _Contract.executed
     assert executed.effective_aws_account_id == OTHER_ACCOUNT
     assert executed.effective_aws_endpoint_url == "http://mock.example.test"
-
-
-@pytest.mark.parametrize(
-    ("form", "guidance"),
-    (
-        (
-            {"aws_account_id": "ACCOUNT-CANARY"},
-            "AWS account ID must contain exactly 12 ASCII digits.",
-        ),
-        ({"aws_account_id": ""}, "AWS account ID is required."),
-        ({}, "AWS account ID is required."),
-    ),
-)
-def test_invalid_form_account_in_use_is_reported_before_the_scan(
-    form: dict[str, str], guidance: str
-) -> None:
-    (terminal,) = _process(_helper(AWS_ACCESS_KEY), form, attachments=ATTACHMENTS)
-
-    assert terminal["execution_status"] == "ERROR"
-    assert _Contract.executed == []
-    assert guidance in terminal["execution_message"]
-    assert "ACCOUNT-CANARY" not in json.dumps(terminal, default=str)
-
-
-def test_invalid_form_endpoint_in_use_is_reported_before_the_scan() -> None:
-    (terminal,) = _process(
-        _helper(AWS_ACCESS_KEY),
-        {**AWS_FORM, "aws_endpoint_url": "https://user:pass@example.test"},
-        attachments=ATTACHMENTS,
-    )
-
-    assert terminal["execution_status"] == "ERROR"
-    assert _Contract.executed == []
-    assert "AWS endpoint URL has an invalid value." in terminal["execution_message"]
-    assert "user:pass" not in json.dumps(terminal, default=str)
-
-
-def test_form_account_is_used_when_the_credential_has_none() -> None:
-    callbacks = _process(_helper(AWS_ACCESS_KEY), AWS_FORM, attachments=ATTACHMENTS)
-
-    assert callbacks[-1]["execution_status"] == "SUCCESS"
-    (executed,) = _Contract.executed
-    assert executed.effective_aws_account_id == ACCOUNT
 
 
 def test_region_comes_from_the_credential() -> None:

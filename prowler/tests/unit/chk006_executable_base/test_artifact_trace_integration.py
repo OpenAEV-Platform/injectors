@@ -15,6 +15,7 @@ from prowler._core.cli_engine import (
 )
 from prowler.contracts import BaseProwlerContract
 from prowler.models.configs.config_loader import ProwlerConfig
+from tests.support import ATTACHMENT
 
 
 def _specification() -> ExecutionSpecification:
@@ -53,14 +54,7 @@ class _Contract(BaseProwlerContract):
 
 
 def _provider(contract: BaseProwlerContract) -> Any:
-    return contract.parse_input(
-        {
-            "aws_access_key_id": "ACCESS-KEY-CANARY",
-            "aws_secret_access_key": "SECRET-CANARY",
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-        }
-    )
+    return contract.parse_input({}, credential_attachment=ATTACHMENT)
 
 
 def _record(index: int) -> dict[str, Any]:

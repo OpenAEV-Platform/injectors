@@ -35,6 +35,19 @@ from prowler.models.configs.config_loader import (
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
 
 _CONTRACT_ID = str(stable_contract_id("aws"))
+_ATTACHMENTS = {
+    "credential_references": ["3f1c1e5e-0000-4000-8000-000000000001"],
+    "authorisation_code": "AUTHORISATION-CODE-CANARY",
+}
+_SECRET_PAYLOAD = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": "ACCESS-KEY-CANARY",
+        "aws_secret_access_key": "SECRET-CANARY",
+        "aws_default_region": "eu-west-1",
+        "aws_account_id": "123456789012",
+    },
+}
 
 
 def _specification() -> ExecutionSpecification:
@@ -77,6 +90,7 @@ def _runtime(error: Exception) -> tuple[ProwlerInjector, Mock]:
         ),
     )
     helper = Mock()
+    helper.api.inject.resolve_attachment_secret.return_value = _SECRET_PAYLOAD
     return (
         ProwlerInjector(config, helper, registry=ProwlerContracts((_FailureContract,))),
         helper,
@@ -88,13 +102,9 @@ def _message() -> dict[str, Any]:
         "injection": {
             "inject_id": "inject-artifact-failure",
             "injector_contract_id": _CONTRACT_ID,
-            "inject_content": {
-                "aws_access_key_id": "ACCESS-KEY-CANARY",
-                "aws_secret_access_key": "SECRET-CANARY",
-                "aws_account_id": "123456789012",
-                "aws_region": "eu-west-1",
-            },
-        }
+            "inject_content": {},
+        },
+        "attachments": _ATTACHMENTS,
     }
 
 

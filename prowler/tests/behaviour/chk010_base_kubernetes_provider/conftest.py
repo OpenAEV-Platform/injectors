@@ -60,11 +60,8 @@ class RecordingLogger:
 
 @pytest.fixture
 def kubernetes_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only Kubernetes form input."""
-    return {
-        "kubernetes_kubeconfig": "apiVersion: v1\nkind: Config\n# FORM-CANARY\nusers:\n- name: u\n  user:\n    token: KUBECONFIG-CANARY\n",
-        "kubernetes_context": "CONTEXT-CANARY",
-    }
+    """Return the Kubernetes form: only the credential picker, which the platform strips."""
+    return {}
 
 
 @pytest.fixture

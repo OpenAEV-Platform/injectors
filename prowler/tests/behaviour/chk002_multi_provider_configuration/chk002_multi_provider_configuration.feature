@@ -1,9 +1,10 @@
 Feature: Prowler multi-provider form input
   An OpenAEV form submission selects exactly one supported Prowler provider and
-  keeps provider credentials out of ordinary serialized output.
+  references a stored credential: no credential value is a form field, and the
+  credential reference stays out of ordinary serialized output.
 
   Scenario Outline: Select one supported provider input
-    Given a complete "<provider>" provider form input
+    Given a "<provider>" provider form input with a credential reference
     When the provider input is accepted
     Then exactly the "<provider>" provider is selected
 
@@ -14,10 +15,10 @@ Feature: Prowler multi-provider form input
       | gcp        |
       | kubernetes |
 
-  Scenario Outline: Protect credential secrets
-    Given a complete "<provider>" provider form input
+  Scenario Outline: Protect the credential reference
+    Given a "<provider>" provider form input with a credential reference
     When the provider input is accepted
-    Then its credential secrets are protected from ordinary output
+    Then its authorisation code is protected from ordinary output
 
     Examples:
       | provider   |
@@ -27,9 +28,9 @@ Feature: Prowler multi-provider form input
       | kubernetes |
 
   Scenario Outline: Keep accepted provider input immutable
-    Given a complete "<provider>" provider form input
+    Given a "<provider>" provider form input with a credential reference
     When the provider input is accepted
-    Then neither ordinary fields nor credential secrets can be replaced
+    Then neither the provider nor the credential reference can be replaced
 
     Examples:
       | provider   |
@@ -39,9 +40,9 @@ Feature: Prowler multi-provider form input
       | kubernetes |
 
   Scenario Outline: Safely snapshot accepted provider input
-    Given a complete "<provider>" provider form input
+    Given a "<provider>" provider form input with a credential reference
     When the provider input is deeply copied
-    Then the snapshot preserves protected credential values without exposing them
+    Then the snapshot preserves the credential reference without exposing it
 
     Examples:
       | provider   |
@@ -49,11 +50,6 @@ Feature: Prowler multi-provider form input
       | azure      |
       | gcp        |
       | kubernetes |
-
-  Scenario: Accept an optional AWS session token safely
-    Given a complete AWS provider form input with a session token
-    When the provider input is accepted
-    Then the session token is protected from ordinary output
 
   Scenario: Reject a missing provider
     Given a form input without a provider
@@ -70,15 +66,25 @@ Feature: Prowler multi-provider form input
     When the provider input is submitted
     Then the provider input is rejected without exposing the rejected credential
 
-  Scenario: Accept a kubeconfig with inline credentials only
-    Given a Kubernetes form input whose kubeconfig carries an inline token and CA data
+  Scenario: Reject credential values submitted as form fields
+    Given an AWS form input carrying a credential or scope field
+    When the provider input is submitted
+    Then the provider input is rejected without exposing the submitted value
+
+  Scenario: Reject a provider input without a credential reference
+    Given an AWS form input without a credential reference
     When the provider input is parsed at the provider boundary
-    Then the provider input is accepted
+    Then the credential reference is reported as missing
+
+  Scenario: Accept a kubeconfig with inline credentials only
+    Given a kubeconfig that carries an inline token and CA data
+    When the kubeconfig is checked
+    Then the kubeconfig is accepted
 
   Scenario Outline: Reject kubeconfig settings that can run commands or read host files
-    Given a Kubernetes form input whose kubeconfig contains <setting>
-    When the provider input is parsed at the provider boundary
-    Then the provider input is rejected at the kubeconfig without echoing it
+    Given a kubeconfig that contains <setting>
+    When the kubeconfig is checked
+    Then the kubeconfig is rejected without echoing it
 
     Examples:
       | setting                              |
@@ -92,30 +98,6 @@ Feature: Prowler multi-provider form input
       | a document that is not a mapping     |
       | invalid YAML                         |
 
-  Scenario Outline: Accept only Prowler-supported Azure cloud environments
-    Given an Azure form input whose cloud environment is <environment>
-    When the provider input is parsed at the provider boundary
-    Then the provider input is <outcome>
-
-    Examples:
-      | environment       | outcome  |
-      | AzureCloud        | accepted |
-      | AzureChinaCloud   | accepted |
-      | AzureUSGovernment | accepted |
-      | Microsoft.Compute | rejected |
-      | azurecloud        | rejected |
-
-  Scenario Outline: Reject NUL characters in provider input
-    Given an AWS form input whose <field> contains a NUL character
-    When the provider input is parsed at the provider boundary
-    Then the provider input is rejected at that field without echoing it
-
-    Examples:
-      | field                 |
-      | aws_region            |
-      | aws_secret_access_key |
-      | aws_endpoint_url      |
-
   Scenario Outline: Parse provider input without retaining submitted values
     Given a <rejected> provider form input carrying a credential
     When the provider input is parsed at the provider boundary
@@ -126,8 +108,7 @@ Feature: Prowler multi-provider form input
       | rejected                |
       | unknown provider        |
       | cross-provider field    |
-      | credential-bearing endpoint |
-      | non-string credential   |
+      | plaintext credential field |
 
   Scenario: Startup configuration remains provider-free
     Given the six standard injector startup settings
@@ -160,31 +141,6 @@ Feature: Prowler multi-provider form input
       |                  |
       | bin/prowler      |
 
-  Scenario: Use the default AWS service endpoint for an assessment
-    Given an AWS provider input without an endpoint override
-    When the provider input is accepted
-    Then the AWS endpoint override is absent
-
-  Scenario: Supply a trusted AWS endpoint override per assessment
-    Given an AWS provider input with an absolute HTTP or HTTPS endpoint URL
-    When the provider input is accepted
-    Then that endpoint is available as an ordinary string without a reachability check
-
-  Scenario Outline: Reject an unsafe AWS endpoint override
-    Given an AWS provider input whose endpoint override is "<endpoint>"
-    When the provider input is submitted
-    Then the provider input is rejected
-
-    Examples:
-      | endpoint                              |
-      |                                       |
-      | /relative                             |
-      | https:///missing-host                 |
-      | ftp://localhost:4566                  |
-      | https://user:password@aws.example.com |
-      | https://aws.example.com?region=local  |
-      | https://aws.example.com#credentials   |
-
   # ---- Constraints identified ----
 
   Scenario Outline: Provider selection is a strict discriminator
@@ -196,25 +152,3 @@ Feature: Prowler multi-provider form input
       | provider |
       | AWS      |
       |  aws     |
-
-  Scenario Outline: Required provider values cannot be blank
-    Given a "<provider>" form input whose required value "<field>" is blank
-    When the provider input is submitted
-    Then the provider input is rejected without exposing the submitted value
-
-    Examples:
-      | provider   | field                       |
-      | aws        | aws_secret_access_key       |
-      | azure      | azure_client_secret         |
-      | gcp        | gcp_service_account_json    |
-      | kubernetes | kubernetes_kubeconfig       |
-
-  Scenario: Reject a non-string AWS endpoint override
-    Given an AWS provider input whose endpoint override is a non-string value
-    When the provider input is submitted
-    Then the provider input is rejected before type coercion
-
-  Scenario: Reject an AWS endpoint override with an empty explicit port
-    Given an AWS provider input whose endpoint override has a port delimiter without a port
-    When the provider input is submitted
-    Then the provider input is rejected

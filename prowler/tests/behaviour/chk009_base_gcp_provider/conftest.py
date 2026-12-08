@@ -60,13 +60,8 @@ class RecordingLogger:
 
 @pytest.fixture
 def gcp_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only GCP form input."""
-    return {
-        "gcp_service_account_json": (
-            '{"private_key":"SERVICE-ACCOUNT-JSON-CANARY",' '"form":"FORM-CANARY"}'
-        ),
-        "gcp_project_id": "PROJECT-ID-CANARY",
-    }
+    """Return the GCP form: only the credential picker, which the platform strips."""
+    return {}
 
 
 @pytest.fixture

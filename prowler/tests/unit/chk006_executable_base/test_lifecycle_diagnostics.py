@@ -40,6 +40,7 @@ _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
 _RECEPTION_ACKNOWLEDGED = "[PROWLER_INJECTOR] - Reception acknowledged"
 _CONTRACT_RESOLVED = "[PROWLER_INJECTOR] - Contract resolved"
 _ASSESSMENT_VALIDATED = "[PROWLER_INJECTOR] - Assessment input validated"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
@@ -162,32 +163,44 @@ def _config(executable: str = "/opt/prowler/bin/prowler") -> ConfigLoader:
     )
 
 
-def _aws_content(**overrides: Any) -> dict[str, Any]:
+_ATTACHMENTS = {
+    "credential_references": ["3f1c1e5e-0000-4000-8000-000000000001"],
+    "authorisation_code": "AUTHORISATION-CODE-CANARY",
+}
+
+
+def _aws_secret(**overrides: Any) -> dict[str, Any]:
+    """Return the resolution payload of a complete AWS access key credential."""
     return {
-        "aws_access_key_id": "ACCESS-KEY-CANARY",
-        "aws_secret_access_key": "SECRET-CANARY",
-        "aws_account_id": "123456789012",
-        "aws_region": "eu-west-1",
-        "aws_endpoint_url": "https://localhost.localstack.cloud:4566",
-        "aws_session_token": "SESSION-CANARY",
-        **overrides,
+        "type": "AWS_ACCESS_KEY",
+        "value": {
+            "aws_access_key_id": "ACCESS-KEY-CANARY",
+            "aws_secret_access_key": "SECRET-CANARY",
+            "aws_default_region": "eu-west-1",
+            "aws_account_id": "123456789012",
+            "aws_endpoint_url": "https://localhost.localstack.cloud:4566",
+            "aws_session_token": "SESSION-CANARY",
+            **overrides,
+        },
     }
 
 
-def _message(
-    *, inject_id: str = "inject:diagnostic-006", content: Any = None
-) -> dict[str, Any]:
+def _message(*, inject_id: str = "inject:diagnostic-006") -> dict[str, Any]:
     return {
         "injection": {
             "inject_id": inject_id,
             "injector_contract_id": _CONTRACT_ID,
-            "inject_content": _aws_content() if content is None else content,
-        }
+            "inject_content": {},
+        },
+        "attachments": _ATTACHMENTS,
     }
 
 
 def _runtime(
-    *, config: ConfigLoader | None = None, registry: ProwlerContracts | None = None
+    *,
+    config: ConfigLoader | None = None,
+    registry: ProwlerContracts | None = None,
+    secret: dict[str, Any] | None = None,
 ) -> tuple[ProwlerInjector, Mock]:
     _DiagnosticContract.parse_failure = None
     _DiagnosticContract.render_failure = False
@@ -195,6 +208,9 @@ def _runtime(
         command_result=CommandResult(_specification(), return_code=0), findings=()
     )
     helper = Mock()
+    helper.api.inject.resolve_attachment_secret.return_value = (
+        _aws_secret() if secret is None else secret
+    )
     return (
         ProwlerInjector(
             config or _config(),
@@ -264,6 +280,7 @@ def test_success_lifecycle_has_ordered_correlated_context_and_safe_aws_facts(
         _RECEPTION_ACKNOWLEDGED,
         _CONTRACT_RESOLVED,
         _ASSESSMENT_VALIDATED,
+        _CREDENTIAL_RESOLVED,
         _EXECUTION_STARTED,
         _ASSESSMENT_SUCCEEDED,
         _CALLBACK_COMPLETED,
@@ -275,6 +292,7 @@ def test_success_lifecycle_has_ordered_correlated_context_and_safe_aws_facts(
         if item.args[0] in {
             _CONTRACT_RESOLVED,
             _ASSESSMENT_VALIDATED,
+            _CREDENTIAL_RESOLVED,
             _EXECUTION_STARTED,
             _ASSESSMENT_SUCCEEDED,
             _CALLBACK_COMPLETED,
@@ -294,7 +312,8 @@ def test_success_lifecycle_has_ordered_correlated_context_and_safe_aws_facts(
     assert completed["aws_endpoint_origin"] == (
         "https://localhost.localstack.cloud:4566"
     )
-    assert completed["aws_session_token_present"] is True
+    assert completed["credential_reference_present"] is True
+    assert completed["credential_secret_type"] == "AWS_ACCESS_KEY"
     assert completed["aws_endpoint_override_present"] is True
     assert calls[-1].args[1]["assessment_status"] == "SUCCESS"
     assert calls[-1].args[1]["delivery_status"] == "SUCCESS"
@@ -398,7 +417,7 @@ def test_input_failure_has_summary_action_issues_and_full_correlation() -> None:
     """Invalid input is actionable without retaining rejected values."""
     injector, helper = _runtime()
     _DiagnosticContract.parse_failure = ContractInputError(
-        (ContractInputIssue(("aws_secret_access_key",), "string_too_short"),)
+        (ContractInputIssue(("credential_reference",), "missing"),)
     )
 
     injector.process_message(_message())
@@ -415,7 +434,7 @@ def test_input_failure_has_summary_action_issues_and_full_correlation() -> None:
         "Correct the listed assessment fields and retry."
     )
     assert metadata["issues"] == [
-        {"location": ["aws_secret_access_key"], "type": "string_too_short"}
+        {"location": ["credential_reference"], "type": "missing"}
     ]
     callback = helper.api.inject.execution_callback.call_args.kwargs["data"]
     for line in (
@@ -426,7 +445,7 @@ def test_input_failure_has_summary_action_issues_and_full_correlation() -> None:
         f"Contract: {_CONTRACT_ID}",
         "Route: aws",
         "Provider: aws",
-        "Issue 1: aws_secret_access_key (string_too_short)",
+        "Issue 1: credential_reference (missing)",
     ):
         assert line in callback["execution_message"]
     _assert_no_raw_canaries(_all_logged(helper) + callback["execution_message"])
@@ -770,17 +789,15 @@ def test_forged_ocsf_evidence_uses_closed_sentinels_without_error_text() -> None
 def test_aws_endpoint_logs_only_normalized_origin_and_never_path() -> None:
     """Endpoint override context cannot retain secret or oversized URL paths."""
     path_canary = "SECRET-ENDPOINT-PATH-CANARY" + "x" * 700
-    injector, helper = _runtime()
-
-    injector.process_message(
-        _message(
-            content=_aws_content(
-                aws_endpoint_url=(
-                    f"HTTPS://LOCALHOST.localstack.cloud:4566/{path_canary}/nested"
-                )
+    injector, helper = _runtime(
+        secret=_aws_secret(
+            aws_endpoint_url=(
+                f"HTTPS://LOCALHOST.localstack.cloud:4566/{path_canary}/nested"
             )
         )
     )
+
+    injector.process_message(_message())
 
     logged = _all_logged(helper)
     assert path_canary not in logged
@@ -935,17 +952,17 @@ def test_executable_diagnostic_extraction_failure_cannot_escape(
 
 
 @pytest.mark.parametrize(
-    ("route", "provider", "content", "expected"),
+    ("route", "provider", "secret", "expected"),
     (
         (
             "aws",
             "aws",
-            _aws_content(),
+            _aws_secret(),
             {
                 "aws_account_id": "123456789012",
                 "aws_region": "eu-west-1",
                 "aws_endpoint_origin": "https://localhost.localstack.cloud:4566",
-                "aws_session_token_present": True,
+                "credential_reference_present": True,
                 "aws_endpoint_override_present": True,
             },
         ),
@@ -953,45 +970,49 @@ def test_executable_diagnostic_extraction_failure_cannot_escape(
             "azure",
             "azure",
             {
-                "azure_tenant_id": "TENANT-ID-CANARY",
-                "azure_client_id": "CLIENT-ID-CANARY",
-                "azure_client_secret": "SECRET-CANARY",
-                "azure_subscription_id": "subscription-safe",
-                "azure_provider": "AzureCloud",
+                "type": "AZURE_SERVICE_PRINCIPAL",
+                "value": {
+                    "azure_environment": "AzureCloud",
+                    "azure_tenant_id": "TENANT-ID-CANARY",
+                    "azure_client_id": "CLIENT-ID-CANARY",
+                    "azure_client_secret": "SECRET-CANARY",
+                    "azure_subscription_id": "subscription-safe",
+                },
             },
             {
                 "azure_subscription_id": "subscription-safe",
                 "azure_provider": "AzureCloud",
-                "azure_tenant_id_present": True,
-                "azure_client_id_present": True,
-                "azure_client_secret_present": True,
+                "credential_reference_present": True,
             },
         ),
         (
             "gcp",
             "gcp",
             {
-                "gcp_service_account_json": "GCP-JSON-CANARY",
+                "type": "GCP_SERVICE_ACCOUNT",
+                "value": {
+                    "gcp_scope": "https://www.googleapis.com/auth/cloud-platform",
+                    # base64 of GCP-JSON-CANARY
+                    "gcp_private_key_json": "R0NQLUpTT04tQ0FOQVJZ",
+                    "gcp_project_id": "project-safe",
+                },
+            },
+            {
                 "gcp_project_id": "project-safe",
+                "credential_reference_present": True,
             },
-            {"gcp_project_id": "project-safe", "gcp_credentials_present": True},
         ),
         (
             "kubernetes",
             "kubernetes",
-            {
-                "kubernetes_kubeconfig": "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: KUBECONFIG-CANARY\n",
-                "kubernetes_context": "context-safe",
-            },
-            {
-                "kubernetes_context": "context-safe",
-                "kubernetes_credentials_present": True,
-            },
+            # No secret type carries a kubeconfig: any resolved secret is kept.
+            _aws_secret(),
+            {"credential_reference_present": True},
         ),
     ),
 )
 def test_success_logs_allowlisted_provider_context_without_credentials(
-    route: str, provider: str, content: dict[str, Any], expected: dict[str, Any]
+    route: str, provider: str, secret: dict[str, Any], expected: dict[str, Any]
 ) -> None:
     """Each provider contributes only the approved operational context."""
     identifier = str(stable_contract_id(route))
@@ -1017,8 +1038,10 @@ def test_success_logs_allowlisted_provider_context_without_credentials(
             "execute": execute,
         },
     )
-    injector, helper = _runtime(registry=ProwlerContracts((contract_class,)))
-    message = _message(content=content)
+    injector, helper = _runtime(
+        registry=ProwlerContracts((contract_class,)), secret=secret
+    )
+    message = _message()
     message["injection"]["injector_contract_id"] = identifier
 
     injector.process_message(message)

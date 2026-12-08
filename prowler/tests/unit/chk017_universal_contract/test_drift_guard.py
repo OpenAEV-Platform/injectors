@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, get_args
 
+from tests.support import ATTACHMENT
+
 from prowler._core.prowler_client import ComplianceSelector
 from prowler.contracts import (
     DEFAULT_PROWLER_CONTRACTS,
@@ -195,7 +197,8 @@ def test_single_derivation_site_feeds_form_and_parse(
                 **provider_forms[option.provider],
                 "prowler_provider": [option.provider],
                 f"prowler_service_{option.provider}": [option.route],
-            }
+            },
+            credential_attachment=ATTACHMENT,
         )
     for option in COMPLIANCE_SCOPE_OPTIONS:
         contract.parse_input(
@@ -203,5 +206,6 @@ def test_single_derivation_site_feeds_form_and_parse(
                 **provider_forms[option.provider],
                 "prowler_provider": [option.provider],
                 "prowler_compliance": [option.route],
-            }
+            },
+            credential_attachment=ATTACHMENT,
         )

@@ -35,7 +35,7 @@ from prowler.contracts import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 
-from .conftest import AWS_FORM, AZURE_FORM, GCP_FORM
+from tests.support import ATTACHMENT
 
 _PRE_EXISTING_25 = (
     "aws",
@@ -75,7 +75,6 @@ _COMPLIANCE_ROUTES = (
     ("gcp/select-compliance", "gcp", "mitre_attack_gcp"),
 )
 _SELECT_ROUTES = _SERVICE_ROUTES + _COMPLIANCE_ROUTES
-_FORMS = {"aws": AWS_FORM, "azure": AZURE_FORM, "gcp": GCP_FORM}
 _SELECT_KEY = {
     "aws/select-service": "prowler_service",
     "aws/select-compliance": "prowler_compliance",
@@ -192,7 +191,9 @@ def test_selectable_service_executes_chosen_service_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    parsed = contract.parse_input({**_FORMS[provider], "prowler_service": service})
+    parsed = contract.parse_input(
+        {"prowler_service": service}, credential_attachment=ATTACHMENT
+    )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
     assert len(factory.calls) == 1
@@ -240,7 +241,9 @@ def test_selectable_compliance_executes_chosen_framework_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    parsed = contract.parse_input({**_FORMS[provider], "prowler_compliance": framework})
+    parsed = contract.parse_input(
+        {"prowler_compliance": framework}, credential_attachment=ATTACHMENT
+    )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
     assert len(factory.calls) == 1
@@ -313,7 +316,7 @@ def test_missing_select_value_rejected_before_client(
 ) -> None:
     """Assert empty required values and unknown scalars are rejected value-free."""
     key = _SELECT_KEY[route]
-    form: dict[str, object] = dict(_FORMS[provider])
+    form: dict[str, object] = {}
     if mutation == "unknown_scalar":
         form[key] = "select-canary-raw"
     elif mutation == "empty_string":
@@ -327,7 +330,7 @@ def test_missing_select_value_rejected_before_client(
     contract._client_factory = factory
 
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
 
     expected = (
         "select_unknown_value" if mutation == "unknown_scalar" else "select_missing"
@@ -362,9 +365,9 @@ def test_unknown_select_value_rejected_before_client(
         (multiple, "select_multiple"),
     ]
     for submitted, expected_type in cases:
-        form = {**_FORMS[provider], key: submitted}
+        form = {key: submitted}
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (ContractInputIssue((key,), expected_type),)
         message = str(excinfo.value)
         for element in submitted:
@@ -381,42 +384,38 @@ def test_provider_field_rejection_unchanged(
 ) -> None:
     """Assert provider-field rejection keeps the fixed contract structure."""
     key = _SELECT_KEY[route]
-    other = next(p for p in _FORMS if p != provider)
-    foreign_key = next(iter(_FORMS[other]))
+    foreign_key = "foreign_field"
     factory = _ClientFactory(CommandResult(specification=_specification()))
     selectable = _contract(route)
     selectable._client_factory = factory
 
     bad_form = {
-        **_FORMS[provider],
         key: [_derived_values(route)[0]],
         foreign_key: "cross-provider-canary",
     }
     fixed = _contract(provider)
     with pytest.raises(ContractInputError) as fixed_error:
-        fixed.parse_input({k: v for k, v in bad_form.items() if k != key})
+        fixed.parse_input(
+            {k: v for k, v in bad_form.items() if k != key},
+            credential_attachment=ATTACHMENT,
+        )
     with pytest.raises(ContractInputError) as selectable_error:
-        selectable.parse_input(bad_form)
+        selectable.parse_input(bad_form, credential_attachment=ATTACHMENT)
     assert selectable_error.value.issues == fixed_error.value.issues
     assert "cross-provider-canary" not in str(selectable_error.value)
 
     both_invalid = {
-        **_FORMS[provider],
         key: ["select-canary-bad"],
         foreign_key: "cross-provider-canary",
     }
     with pytest.raises(ContractInputError) as excinfo:
-        selectable.parse_input(both_invalid)
+        selectable.parse_input(both_invalid, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (ContractInputIssue((key,), "select_unknown_value"),)
     assert "cross-provider-canary" not in str(excinfo.value)
 
-    provider_first = {
-        **_FORMS[provider],
-        key: ["select-canary-bad"],
-        "provider": provider,
-    }
+    provider_first = {key: ["select-canary-bad"], "provider": provider}
     with pytest.raises(ContractInputError) as excinfo:
-        selectable.parse_input(provider_first)
+        selectable.parse_input(provider_first, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue(("provider",), "extra_forbidden"),
     )
@@ -447,7 +446,7 @@ def test_choices_derived_from_selector_literals(
         CommandResult(specification=_specification())
     )
     for value in derived:
-        contract.parse_input({**_FORMS[provider], key: [value]})
+        contract.parse_input({key: [value]}, credential_attachment=ATTACHMENT)
 
 
 def test_registry_admits_full_32_catalog_with_stable_identities() -> None:
@@ -512,12 +511,14 @@ def test_failed_selectable_run_preserves_error_unchanged() -> None:
     selectable = _contract("aws/select-service")
     selectable_factory = _ClientFactory(failed)
     selectable._client_factory = selectable_factory
-    parsed = selectable.parse_input({**_FORMS["aws"], "prowler_service": ["iam"]})
+    parsed = selectable.parse_input(
+        {"prowler_service": ["iam"]}, credential_attachment=ATTACHMENT
+    )
     outcome = selectable.execute(ProwlerConfig(), parsed)
 
     fixed = _contract("aws/iam")
     fixed._client_factory = _ClientFactory(failed)
-    fixed_parsed = fixed.parse_input(dict(_FORMS["aws"]))
+    fixed_parsed = fixed.parse_input({}, credential_attachment=ATTACHMENT)
     fixed_outcome = fixed.execute(ProwlerConfig(), fixed_parsed)
 
     assert len(selectable_factory.calls) == 1

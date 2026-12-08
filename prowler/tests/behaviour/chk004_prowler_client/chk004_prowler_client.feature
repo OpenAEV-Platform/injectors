@@ -1,7 +1,7 @@
 Feature: Synchronous Prowler CLI assessments
 
   Background:
-    Given a configured Prowler runtime and one supported provider input
+    Given a configured Prowler runtime and one provider input holding its resolved credential
 
   Scenario: Creating a client has no execution side effect
     When the factory creates a provider client
@@ -39,26 +39,24 @@ Feature: Synchronous Prowler CLI assessments
       | AWS        |
       | Azure      |
       | GCP        |
-      | Kubernetes |
 
-  Scenario: A configured AWS provider endpoint is scoped to its invocation environment
-    Given an AWS provider input with an endpoint override and optional session token
+  Scenario: The AWS endpoint of the credential is scoped to its invocation environment
+    Given an AWS provider input whose credential carries an endpoint
     When the client runs an AWS provider assessment
-    Then the endpoint is submitted as a plain AWS_ENDPOINT_URL environment value
-    And the optional session token remains in the exact AWS environment
+    Then the endpoint is submitted as AWS_ENDPOINT_URL environment values
     And the endpoint is absent from command arguments
 
-  Scenario: An unset AWS provider endpoint preserves the exact AWS environment
-    Given an AWS provider input without an endpoint override
+  Scenario: An AWS credential without an endpoint preserves the exact AWS environment
+    Given an AWS provider input whose credential carries no endpoint
     When the client runs an AWS provider assessment
     Then the exact AWS credential environment remains unchanged
     And the endpoint is absent from command arguments
 
-  Scenario: Kubernetes selects a kubeconfig context with Prowler 5.36 syntax
-    Given a Kubernetes provider input with a named context
+  Scenario: A Kubernetes credential is incompatible until a secret type carries a kubeconfig
+    Given a Kubernetes provider input whose credential is not a kubeconfig
     When the client runs the provider assessment
-    Then Prowler receives the context through --context
-    And the stale --kube-context option is absent
+    Then the run fails with an incompatible credential error before Prowler starts
+    And no temporary credential file remains
 
   # ---- Constraints identified ----
 
@@ -76,11 +74,11 @@ Feature: Synchronous Prowler CLI assessments
       | an option-shaped value such as --severity     |
       | a value containing a NUL character            |
 
-  Scenario: An unset AWS provider endpoint ignores the ambient parent endpoint
-    Given AWS credentials without an optional session token
+  Scenario: An AWS credential without an endpoint ignores the ambient parent endpoint
+    Given an AWS credential without an endpoint
     And the parent process has an ambient AWS_ENDPOINT_URL
-    When the client runs an AWS provider assessment without an endpoint override
-    Then only the exact required AWS credential environment is submitted
+    When the client runs an AWS provider assessment
+    Then no AWS_ENDPOINT_URL is submitted
 
   Scenario: Configured executable and bounded raw execution are mandatory
     When the client runs an assessment
@@ -104,16 +102,16 @@ Feature: Synchronous Prowler CLI assessments
     Then the exact engine result is returned without reading a partial artifact
 
   Scenario: File-backed credentials are private and scoped to one run
-    Given a GCP or Kubernetes provider input
+    Given a GCP provider input
     When the synchronous assessment succeeds, fails, or raises
     Then the credential file exists in a unique private temporary directory only during execution
     And the credential content is absent from command arguments and errors
 
   Scenario: Native platforms apply their available temporary-file protection
-    Given a GCP or Kubernetes provider input
-    When its credential lease is created on POSIX or Windows
+    Given a GCP provider input
+    When its credential is materialized on POSIX or Windows
     Then POSIX applies directory mode 0700 and file mode 0600
-    And Windows relies on the current user's temporary-directory ACL without claiming POSIX-equivalent permissions
+    And Windows relies on the current user's temporary-directory ACL
 
   Scenario: Credential resources close before execution and clean deterministically
     Given a file-backed provider input
@@ -121,10 +119,10 @@ Feature: Synchronous Prowler CLI assessments
     Then the closed credential file remains readable for the command runtime
     And the file and its private directory are removed afterward
 
-  Scenario: Credential creation cannot strand a partial lease
-    Given a credential file write fails
-    When the factory abandons the lease creation
-    Then its partial file and private directory are removed
+  Scenario: Credential materialization cannot strand a partial lease
+    Given a secret that cannot be materialized
+    When the factory abandons the lease
+    Then no partial file or private directory remains
 
   Scenario: Cleanup failure preserves a safe deterministic outcome
     Given credential or output-workspace cleanup fails without exposing runtime material

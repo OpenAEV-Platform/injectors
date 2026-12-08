@@ -5,27 +5,9 @@ import pytest
 
 @pytest.fixture
 def provider_forms() -> dict[str, dict[str, str]]:
-    """Return one valid credential form per universal provider choice."""
-    return {
-        "aws": {
-            "aws_access_key_id": "AKIAEXAMPLEKEYID",
-            "aws_secret_access_key": "example-secret",
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-        },
-        "azure": {
-            "azure_tenant_id": "tenant-id",
-            "azure_client_id": "client-id",
-            "azure_client_secret": "client-secret",
-            "azure_subscription_id": "subscription-id",
-            "azure_provider": "AzureCloud",
-        },
-        "gcp": {
-            "gcp_service_account_json": '{"type": "service_account"}',
-            "gcp_project_id": "project-id",
-        },
-        "kubernetes": {
-            "kubernetes_kubeconfig": "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: kubeconfig-canary\n",
-            "kubernetes_context": "context-canary",
-        },
-    }
+    """Return one valid provider form per universal provider choice.
+
+    Every provider is credential-only: its access comes from the credential
+    attachment, so a valid form has no provider field of its own.
+    """
+    return {provider: {} for provider in ("aws", "azure", "gcp", "kubernetes")}

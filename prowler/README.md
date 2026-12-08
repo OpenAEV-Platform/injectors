@@ -69,17 +69,28 @@ Selectable routes let an operator choose one supported service or compliance sco
 
 ## Inputs and outputs
 
-Provider targets and credentials are supplied per assessment, not as injector startup configuration. GCP service-account JSON and Kubernetes kubeconfig are declared as plaintext form inputs at the OpenAEV contract boundary; they are not masked platform secret fields.
+Provider access is supplied per assessment, not as injector startup configuration, and only through a credential stored on the platform. Every contract has a single required **credential** picker: the injector resolves the selected credential just in time, after acknowledging the job and before reporting its result, through the inject credential reference. This needs the `RESOLVE_INJECT_SECRET` capability. There are no plaintext credential fields on the forms: an inject without a credential ends in `ERROR`.
 
-AWS also accepts an optional `aws_endpoint_url` per-assessment provider input. When supplied, it must be an absolute HTTP or HTTPS URL with a host and no user information, query, fragment, or whitespace; it is passed to Prowler as `AWS_ENDPOINT_URL`.
+The AWS account, the AWS region and endpoint, the Azure subscription and cloud environment, and the GCP project all come from the credential. A region, subscription or project the credential does not have ends the assessment in `ERROR`, asking to set it on the credential.
+
+| Provider   | Credential picker                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------------- |
+| AWS        | AWS access key or assume-role credentials                                                          |
+| Azure      | Azure service principal or managed identity credentials                                            |
+| GCP        | GCP service account or OAuth2 credentials                                                          |
+| Kubernetes | Every credential is listed, as no platform credential type matches Kubernetes (see the note below) |
+
+The universal route has one picker that lists every credential, shown and required whatever the selected provider.
+
+Kubernetes: the platform has no credential type that carries a kubeconfig yet, so a Kubernetes assessment ends in `CREDENTIAL_INCOMPATIBLE` whatever credential is selected, until such a type exists. A kubeconfig received from a credential must go through `prowler/models/kubeconfig_safety.py` before it is written to disk.
 
 Each assessment returns every mapped finding as deterministic JSON text. Only findings whose expectation result is `FAILED` are projected as OpenAEV vulnerabilities; successful and ignored findings are not.
 
-The injector does not log or echo credential content, but the plaintext boundary exposure above remains by design.
+The injector does not log or echo credential content.
 
 ## Operational safety
 
-AWS and Azure credentials are passed to Prowler as environment values and are never written to files. GCP service-account JSON and Kubernetes kubeconfig credentials are written as plaintext to a randomly named temporary file that persists only for the Prowler command runtime and is deleted in `finally`, whether execution succeeds or fails. Prowler output goes to a separate temporary workspace directory. The injector cleans up its own temporary files and directories after normal completion or failure; it does not perform broad stale-file deletion.
+The resolved credential is materialized for the Prowler command only: its values are passed as environment values, and the ones that must be files (a GCP key, an AWS profile, an Azure certificate) are written to a private temporary directory that persists only for the Prowler command runtime and is deleted in `finally`, whether execution succeeds or fails. Prowler runs with an exact environment: the host cloud credentials are never inherited, apart from the host identity a credential names as its source. Prowler output goes to a separate temporary workspace directory. The injector cleans up its own temporary files and directories after normal completion or failure; it does not perform broad stale-file deletion.
 
 On POSIX, credential files are owner-only (`0600`) inside owner-only (`0700`) directories. On Windows, the injector relies on the current user's temporary-directory ACL and does not claim owner-only permissions. Docker or Kubernetes pod ephemeral storage reduces exposure but does not eliminate it.
 
@@ -95,4 +106,5 @@ On native Windows, Python does not provide the POSIX `O_NOFOLLOW` guarantee. Reg
 
 - Confirm `PROWLER_EXECUTABLE_PATH` is a nonblank absolute path to the intended Prowler executable.
 - Check OpenAEV URL, token, tenant configuration where applicable, and injector identity settings.
-- For authentication or permission failures, verify the per-assessment provider credentials and their permitted scope.
+- For authentication or permission failures, verify the credential selected on the inject and its permitted scope.
+- `CREDENTIAL_*` errors: the credential of the inject could not be used. Check that it exists, is active, matches the provider of the contract, and that the injector has the `RESOLVE_INJECT_SECRET` capability.
