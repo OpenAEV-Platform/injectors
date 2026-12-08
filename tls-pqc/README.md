@@ -132,7 +132,8 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
 - A certificate sound today but classical (RSA 2048, ECDSA P-256, a CA on P-256) and TLS 1.3 missing are migration
   notes (Text, no severity): they never fail the expectation. RSA 2048 is a note, not a weakness: it resists
   classical attacks and a certificate signature cannot be forged after the fact.
-- An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict.
+- An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict. An asset none of
+  whose endpoints got one gets no result from this security platform: its expectation is not scored not vulnerable.
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
 `asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.

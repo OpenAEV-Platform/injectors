@@ -89,13 +89,14 @@ class TestSignatures(unittest.TestCase):
         instance = injector()
         manager = m_manager.return_value
         manager.build_payload.return_value = {"targets": []}
+        manager.build_execution_signatures.return_value = [MagicMock(), MagicMock()]
         data = msg(
             metas=[TargetMeta(asset_id="a1"), TargetMeta(asset_id="a2")],
             targets=["a.test", "b.test"],
         )
 
         signatures = instance._start_signatures(data)
-        instance._send_signatures(data, signatures, failed=False)
+        instance._send_signatures(data, signatures, False, {"a1", "a2"})
 
         configs = manager.build_execution_signatures.call_args.kwargs["config"]
         self.assertEqual([c.target_hostname for c in configs], ["a.test", "b.test"])
@@ -119,7 +120,7 @@ class TestSignatures(unittest.TestCase):
         instance = injector()
         data = msg(metas=[TargetMeta(asset_id="a1")], targets=["a.test"])
 
-        instance._send_signatures(data, instance._start_signatures(data), failed=True)
+        instance._send_signatures(data, instance._start_signatures(data), True, {"a1"})
 
         self.assertEqual(
             m_manager.return_value.post_execution_updates.call_args.kwargs[
@@ -134,7 +135,7 @@ class TestSignatures(unittest.TestCase):
         data = msg(selector="manual", metas=[], targets=["a.test"])
 
         signatures = instance._start_signatures(data)
-        instance._send_signatures(data, signatures, failed=False)
+        instance._send_signatures(data, signatures, False, set())
 
         self.assertIsNone(signatures)
         m_manager.return_value.send_signatures.assert_not_called()
@@ -145,9 +146,41 @@ class TestSignatures(unittest.TestCase):
         m_manager.return_value.send_signatures.side_effect = RuntimeError("down")
         data = msg(metas=[TargetMeta(asset_id="a1")], targets=["a.test"])
 
-        instance._send_signatures(data, instance._start_signatures(data), False)
+        instance._send_signatures(data, instance._start_signatures(data), False, {"a1"})
 
         instance.helper.injector_logger.warning.assert_called()
+
+    @patch.object(module, "SignatureManager")
+    def test_asset_without_verdict_gets_no_signature(self, m_manager):
+        # An empty VULNERABILITY signature reads as Not vulnerable: an asset
+        # whose handshakes all failed must get none.
+        instance = injector()
+        manager = m_manager.return_value
+        sig_a1, sig_a2 = MagicMock(name="a1"), MagicMock(name="a2")
+        manager.build_execution_signatures.return_value = [sig_a1, sig_a2]
+        data = msg(
+            metas=[TargetMeta(asset_id="a1"), TargetMeta(asset_id="a2")],
+            targets=["a.test", "b.test"],
+        )
+
+        instance._send_signatures(data, instance._start_signatures(data), False, {"a2"})
+
+        kwargs = manager.build_payload.call_args.kwargs
+        self.assertEqual(kwargs["execution_signatures"], [sig_a2])
+        self.assertEqual(kwargs["targets_meta"], [data.targets_meta[1]])
+        manager.send_signatures.assert_called_once()
+
+    @patch.object(module, "SignatureManager")
+    def test_no_assessed_asset_sends_nothing(self, m_manager):
+        instance = injector()
+        manager = m_manager.return_value
+        manager.build_execution_signatures.return_value = MagicMock()
+        data = msg(metas=[TargetMeta(asset_id="a1")], targets=["a.test"])
+
+        instance._send_signatures(data, instance._start_signatures(data), True, set())
+
+        manager.build_payload.assert_not_called()
+        manager.send_signatures.assert_not_called()
 
 
 class TestManualAssets(unittest.TestCase):

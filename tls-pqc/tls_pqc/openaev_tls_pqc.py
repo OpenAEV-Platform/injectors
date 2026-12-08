@@ -1,7 +1,7 @@
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 from pyoaev.signatures import (
@@ -303,6 +303,14 @@ class AssetReadiness(TargetOutcome):
             else ExecutionStatus.WARNING
         )
 
+    @property
+    def assessed(self) -> bool:
+        """False when the asset gets no verdict: nothing checked, or every
+        handshake failed without an exposure."""
+        if self.state == NOT_SCANNED:
+            return False
+        return bool(self.vulnerable) or not (self.unreachable and not self.ready)
+
     def describe(self) -> str:
         """E.g. 'web-01.example.com (asset web-01): post-quantum ready
         (web-01.example.com:443), not post-quantum ready (web-01.example.com:8443)'."""
@@ -322,7 +330,7 @@ class AssetReadiness(TargetOutcome):
         if self.state != NOT_SCANNED:
             if self.vulnerable:
                 verdict = f"vulnerable ({', '.join(self.vulnerable)})"
-            elif self.unreachable and not self.ready:
+            elif not self.assessed:
                 verdict = "not assessed (TLS handshake failed)"
             else:
                 verdict = "not vulnerable"
@@ -486,6 +494,7 @@ class OpenAEVTlsPqc:
             msg_data,
             signatures,
             callback_data["execution_status"] == ExecutionStatus.ERROR,
+            {o.resolution.asset_id for o in outcomes if o.assessed},
         )
 
     def _start_signatures(self, msg_data: MessageData):
@@ -506,13 +515,32 @@ class OpenAEVTlsPqc:
             )
             return None
 
-    def _send_signatures(self, msg_data: MessageData, signatures, failed: bool):
+    def _send_signatures(
+        self,
+        msg_data: MessageData,
+        signatures,
+        failed: bool,
+        assessed_assets: Set[str],
+    ):
         """Post-execution signatures with the VULNERABILITY extra signature,
-        so each asset's 'Post-quantum ready' expectation is filled by this
-        security platform. Best-effort: a failure is logged, never raised."""
+        so the 'Post-quantum ready' expectation of each assessed asset is
+        filled by this security platform. An asset without a verdict gets
+        none: an empty signature reads as Not vulnerable. Best-effort: a
+        failure is logged, never raised."""
         if not signatures:
             return
         manager, execution, details = signatures
+        if not isinstance(execution, list):
+            execution = [execution]
+        pairs = [
+            (signature, meta)
+            for signature, meta in zip(execution, msg_data.targets_meta)
+            if meta.asset_id in assessed_assets
+        ]
+        if not pairs:
+            return
+        execution = [signature for signature, _ in pairs]
+        targets_meta = [meta for _, meta in pairs]
         try:
             manager.post_execution_updates(
                 execution_details=details,
@@ -521,7 +549,7 @@ class OpenAEVTlsPqc:
             )
             payload = manager.build_payload(
                 execution_signatures=execution,
-                targets_meta=msg_data.targets_meta,
+                targets_meta=targets_meta,
                 expectation_types=msg_data.expectation_types,
                 extra_signatures=ExtraSignatureData(
                     vulnerability={

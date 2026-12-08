@@ -225,8 +225,12 @@ class TestProcessMessage(unittest.TestCase):
         m_checks.side_effect = lambda endpoints, **kwargs: run_checks(
             endpoints, probe=probe, clock=lambda: 0, **kwargs
         )
+        instance._send_signatures = MagicMock()
 
         instance.process_message(message({}))
+
+        # The unreachable asset gets no verdict, hence no signature.
+        self.assertEqual(instance._send_signatures.call_args.args[3], {"asset-web"})
 
         traces = [
             c.kwargs["data"]
@@ -293,6 +297,39 @@ class TestProcessMessage(unittest.TestCase):
             "not checked, scan time limit reached (a.test:8443); "
             "verdict: not vulnerable",
         )
+
+    def test_assessed(self):
+        def outcome(**entry):
+            base = {"ready": [], "not_ready": [], "not_checked": []}
+            return module.AssetReadiness.of(
+                TargetResolution("h.test", "asset-1"), {**base, **entry}
+            )
+
+        unreachable = ["h.test:443"]
+        cases = [
+            (outcome(ready=["h.test:443"]), True),
+            (outcome(not_ready=unreachable, unreachable=unreachable), False),
+            (
+                outcome(
+                    not_ready=unreachable,
+                    unreachable=unreachable,
+                    vulnerable=unreachable,
+                ),
+                True,
+            ),
+            (
+                outcome(
+                    ready=["h.test:8443"],
+                    not_ready=unreachable,
+                    unreachable=unreachable,
+                ),
+                True,
+            ),
+            (outcome(not_checked=["h.test:443"]), False),
+        ]
+        for readiness, expected in cases:
+            with self.subTest(readiness=readiness):
+                self.assertEqual(readiness.assessed, expected)
 
     def test_long_asset_trace_is_capped(self):
         endpoints = [f"host-{i}.test:443" for i in range(50)]
