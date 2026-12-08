@@ -12,6 +12,7 @@ from pyoaev.configuration import ConfigLoaderOAEV  # type: ignore[import-untyped
 from pyoaev.contracts.contract_config import (  # type: ignore[import-untyped]
     ContractOutputType,
 )
+from pyoaev.credential import AwsAccessKeySecret  # type: ignore[import-untyped]
 from pyoaev.utils import AppLogger  # type: ignore[import-untyped]
 
 from prowler._core.cli_engine import (
@@ -37,6 +38,21 @@ from prowler.models.findings import (
     OpenAevFinding,
     map_ocsf_finding,
 )
+from tests.support import ATTACHMENT
+
+_ATTACHMENTS = {
+    "credential_references": [ATTACHMENT.reference],
+    "authorisation_code": ATTACHMENT.authorisation_code,
+}
+_SECRET_PAYLOAD = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": "runtime-access",
+        "aws_secret_access_key": "runtime-secret",
+        "aws_default_region": "eu-west-1",
+        "aws_account_id": "123456789012",
+    },
+}
 
 
 def _config() -> ConfigLoader:
@@ -131,13 +147,15 @@ def test_contract_forwards_dynamic_trace_config_and_safe_request_info(
     )
     contract = contract_class()
     provider = contract.parse_input(
-        {
-            "aws_access_key_id": "CANARY-ACCESS-KEY",
-            "aws_secret_access_key": "CANARY-SECRET",
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-            "aws_session_token": "CANARY-SESSION",
-        }
+        {}, credential_attachment=ATTACHMENT
+    ).with_resolved_secret(
+        AwsAccessKeySecret(
+            aws_access_key_id="CANARY-ACCESS-KEY",
+            aws_secret_access_key="CANARY-SECRET",
+            aws_session_token="CANARY-SESSION",
+            aws_default_region="eu-west-1",
+            aws_account_id="123456789012",
+        )
     )
     first = contract.render_trace(provider, findings, 4)
     assert first == contract.render_trace(provider, findings, 4)
@@ -238,24 +256,25 @@ def _message(
     *,
     fallback: str | None = None,
     content: dict[str, Any] | None = None,
+    attachments: bool = True,
 ) -> dict[str, Any]:
     injection: dict[str, Any] = {
         "inject_id": "inject-test",
         "injector_contract_id": identifier,
-        "inject_content": content
-        or {
-            "aws_access_key_id": "runtime-access",
-            "aws_secret_access_key": "runtime-secret",
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-        },
+        "inject_content": content or {},
     }
     if fallback is not None:
         injection["convertedContent"] = {
             "contract_id": fallback,
             "ignored": "not-input",
         }
-    return {"injection": injection, "ignored": {"secret_marker": "SECRET-MARKER"}}
+    message: dict[str, Any] = {
+        "injection": injection,
+        "ignored": {"secret_marker": "SECRET-MARKER"},
+    }
+    if attachments:
+        message["attachments"] = _ATTACHMENTS
+    return message
 
 
 def _runtime(findings: tuple[OpenAevFinding, ...]) -> tuple[Any, Mock]:
@@ -292,6 +311,7 @@ def _runtime(findings: tuple[OpenAevFinding, ...]) -> tuple[Any, Mock]:
         raw_output_bytes=4096,
     )
     helper = Mock()
+    helper.api.inject.resolve_attachment_secret.return_value = _SECRET_PAYLOAD
     helper.api.inject.execution_reception.side_effect = (
         lambda **_: _RuntimeContract.events.append("reception")
     )
@@ -336,6 +356,7 @@ _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
 _RECEPTION_ACKNOWLEDGED = "[PROWLER_INJECTOR] - Reception acknowledged"
 _CONTRACT_RESOLVED = "[PROWLER_INJECTOR] - Contract resolved"
 _ASSESSMENT_VALIDATED = "[PROWLER_INJECTOR] - Assessment input validated"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
@@ -463,6 +484,7 @@ def test_runtime_logs_fixed_safe_success_lifecycle(
         _RECEPTION_ACKNOWLEDGED,
         _CONTRACT_RESOLVED,
         _ASSESSMENT_VALIDATED,
+        _CREDENTIAL_RESOLVED,
         _EXECUTION_STARTED,
         _ASSESSMENT_SUCCEEDED,
         _CALLBACK_COMPLETED,
@@ -602,7 +624,7 @@ def test_runtime_logs_bounded_value_free_contract_input_issues(
     injector, helper = _runtime(findings)
     _RuntimeContract.parse_failure = ContractInputError(
         (
-            ContractInputIssue(("aws_secret_access_key",), "string_too_short"),
+            ContractInputIssue(("credential_reference",), "missing"),
             ContractInputIssue(("unexpected",), "extra_forbidden"),
         )
     )
@@ -627,8 +649,8 @@ def test_runtime_logs_bounded_value_free_contract_input_issues(
     assert error_meta["operator_guidance"] == _GUIDANCE["invalid_input"]
     assert error_meta["issues"] == [
         {
-            "location": ["aws_secret_access_key"],
-            "type": "string_too_short",
+            "location": ["credential_reference"],
+            "type": "missing",
         },
         {"location": ["unrecognized_field"], "type": "extra_forbidden"},
     ]
@@ -653,75 +675,51 @@ def test_runtime_logs_bounded_value_free_contract_input_issues(
     )
 
 
-def test_runtime_guides_a_real_invalid_aws_account_without_echoing_it(
+def test_runtime_guides_a_missing_credential_with_allowlisted_words(
     findings: tuple[OpenAevFinding, ...],
 ) -> None:
-    """A real contract pattern failure receives its exact bounded guidance."""
+    """An inject without a credential reference receives its exact guidance."""
     identifier = str(_subject().stable_contract_id("aws"))
     injector, helper = _runtime(findings)
-    invalid_account = "１２３４５６７８９０１２-ACCOUNT-CANARY"
 
-    injector.process_message(
-        _message(
-            identifier,
-            content={
-                "aws_access_key_id": "runtime-access",
-                "aws_secret_access_key": "runtime-secret",
-                "aws_account_id": invalid_account,
-                "aws_region": "eu-west-1",
-            },
-        )
-    )
+    injector.process_message(_message(identifier, attachments=False))
 
     error_meta = helper.injector_logger.local_logger.error.call_args.kwargs["extra"][
         "attributes"
     ]
-    expected = "AWS account ID must contain exactly 12 ASCII digits."
+    expected = "Credential is required."
+    assert error_meta["stage"] == "input_validation"
     assert error_meta["failure_kind"] == "invalid_input"
     assert error_meta["operator_guidance"] == expected
     assert error_meta["issues"] == [
-        {
-            "location": ["aws", "aws_account_id"],
-            "type": "string_pattern_mismatch",
-        }
+        {"location": ["credential_reference"], "type": "missing"}
     ]
     callback = helper.api.inject.execution_callback.call_args.kwargs["data"]
     assert "Error code: invalid_input" in callback["execution_message"]
     assert callback["execution_message"].count(expected) == 1
-    assert invalid_account not in callback["execution_message"]
-    _assert_logger_excludes(helper, invalid_account)
+    helper.api.inject.resolve_attachment_secret.assert_not_called()
 
 
-def test_runtime_guides_a_real_known_field_with_allowlisted_words(
+def test_runtime_rejects_a_stale_credential_field_with_generic_guidance(
     findings: tuple[OpenAevFinding, ...],
 ) -> None:
-    """Known field and issue allowlists form one bounded correction sentence."""
+    """A credential typed into a former form field is rejected, never echoed."""
     identifier = str(_subject().stable_contract_id("aws"))
     injector, helper = _runtime(findings)
-    invalid_region = {"REGION-CANARY": "FORM-VALUE-CANARY"}
 
     injector.process_message(
-        _message(
-            identifier,
-            content={
-                "aws_access_key_id": "runtime-access",
-                "aws_secret_access_key": "runtime-secret",
-                "aws_account_id": "123456789012",
-                "aws_region": invalid_region,
-            },
-        )
+        _message(identifier, content={"aws_secret_access_key": "FORM-VALUE-CANARY"})
     )
 
     error_meta = helper.injector_logger.local_logger.error.call_args.kwargs["extra"][
         "attributes"
     ]
-    expected = "AWS region must be text."
-    assert error_meta["operator_guidance"] == expected
-    assert len(expected) <= 100
+    assert error_meta["failure_kind"] == "invalid_input"
+    assert error_meta["operator_guidance"] == _GUIDANCE["invalid_input"]
     callback = helper.api.inject.execution_callback.call_args.kwargs["data"]
-    assert callback["execution_message"].count(expected) == 1
-    assert "REGION-CANARY" not in callback["execution_message"]
-    _assert_logger_excludes(helper, "REGION-CANARY", "FORM-VALUE-CANARY")
+    assert "FORM-VALUE-CANARY" not in callback["execution_message"]
+    assert "aws_secret_access_key" not in callback["execution_message"]
+    _assert_logger_excludes(helper, "FORM-VALUE-CANARY")
 
 
 @pytest.mark.parametrize(
@@ -1257,8 +1255,7 @@ def test_runtime_accepts_both_id_shapes_and_calls_success_once(
     injector.process_message(message)
     assert _RuntimeContract.events == [
         "reception",
-        "parse:('aws_access_key_id', 'aws_secret_access_key', "
-        "'aws_account_id', 'aws_region')",
+        "parse:()",
         "execute",
         "render:success",
     ]
@@ -1305,8 +1302,7 @@ def test_runtime_resolved_contract_uses_renderer_for_safe_error(
 
     assert _RuntimeContract.events == [
         "reception",
-        "parse:('aws_access_key_id', 'aws_secret_access_key', "
-        "'aws_account_id', 'aws_region')",
+        "parse:()",
         "render:error",
     ]
     callback = helper.api.inject.execution_callback.call_args.kwargs["data"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
+from tests.support import ATTACHMENT
 
 from prowler.contracts import (
     DEFAULT_PROWLER_CONTRACTS,
@@ -46,7 +47,8 @@ def _parse(
     **selects: object,
 ) -> ProviderInput:
     return _contract().parse_input(
-        {**provider_forms[provider], PROVIDER_KEY: provider, **selects}
+        {**provider_forms[provider], PROVIDER_KEY: provider, **selects},
+        credential_attachment=ATTACHMENT,
     )
 
 
@@ -56,9 +58,13 @@ def test_provider_accepts_openaev_scalar_and_singleton_compatibility(
 ) -> None:
     """The cardinality-one UI scalar and legacy singleton list parse identically."""
     contract = _contract()
-    scalar = contract.parse_input({**provider_forms[provider], PROVIDER_KEY: provider})
+    scalar = contract.parse_input(
+        {**provider_forms[provider], PROVIDER_KEY: provider},
+        credential_attachment=ATTACHMENT,
+    )
     singleton = contract.parse_input(
-        {**provider_forms[provider], PROVIDER_KEY: [provider]}
+        {**provider_forms[provider], PROVIDER_KEY: [provider]},
+        credential_attachment=ATTACHMENT,
     )
     assert scalar == singleton
 
@@ -134,6 +140,21 @@ def test_active_service_remains_strict_and_value_free(
         ContractInputIssue(("prowler_service_aws",), issue),
     )
     assert "aws/ec2" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("provider", ("aws", "azure", "gcp", "kubernetes"))
+def test_inject_without_credential_is_rejected_value_free(
+    provider: str, provider_forms: dict[str, dict[str, str]]
+) -> None:
+    """Assert an inject without a credential reference reports it as missing."""
+    with pytest.raises(ContractInputError) as excinfo:
+        _contract().parse_input(
+            {**provider_forms[provider], PROVIDER_KEY: provider},
+            credential_attachment=None,
+        )
+    assert excinfo.value.issues == (
+        ContractInputIssue(("credential_reference",), "missing"),
+    )
 
 
 def test_sentinels_normalize_before_real_scope_conflict(

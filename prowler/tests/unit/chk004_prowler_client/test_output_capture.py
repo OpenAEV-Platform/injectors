@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from pydantic import SecretStr
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -19,6 +18,7 @@ from prowler._core.cli_engine import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import AwsProviderInput
+from tests.support import resolved_input
 
 
 def _api() -> Any:
@@ -28,13 +28,7 @@ def _api() -> Any:
 
 
 def _provider() -> AwsProviderInput:
-    return AwsProviderInput(
-        provider="aws",
-        aws_access_key_id="AKIA_TEST",
-        aws_secret_access_key=SecretStr("secret-canary"),
-        aws_account_id="123456789012",
-        aws_region="eu-west-1",
-    )
+    return cast(AwsProviderInput, resolved_input("aws"))
 
 
 def _result(

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -22,7 +22,6 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-from prowler.models.provider_inputs import AzureProviderInput
 
 
 def _specification() -> ExecutionSpecification:
@@ -121,7 +120,8 @@ def test_base_scope_runs_provider_base_once_and_filters_findings(
     contract = _contract()
     contract._client_factory = factory
     parsed = contract.parse_input(
-        {**provider_forms[provider], "prowler_provider": [provider]}
+        {**provider_forms[provider], "prowler_provider": [provider]},
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -167,7 +167,8 @@ def test_none_sentinels_never_reach_the_client_seam(
             "prowler_provider": "aws",
             "prowler_service_aws": "__none__",
             "prowler_compliance": ["__none__"],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
 
     contract.execute(ProwlerConfig(), parsed)
@@ -209,7 +210,8 @@ def test_service_scope_runs_exactly_that_service_once(
             **provider_forms[provider],
             "prowler_provider": [provider],
             f"prowler_service_{provider}": [service_route],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -259,7 +261,8 @@ def test_compliance_scope_runs_exactly_that_framework_once(
             **provider_forms[provider],
             "prowler_provider": [provider],
             "prowler_compliance": [route],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -286,7 +289,10 @@ def test_execute_without_held_selection_raises_before_client_call(
     factory = _ClientFactory(CommandResult(specification=_specification()))
     fresh = UniversalProwlerContract(factory)
     source = UniversalProwlerContract()
-    parsed = source.parse_input({**provider_forms["aws"], "prowler_provider": ["aws"]})
+    parsed = source.parse_input(
+        {**provider_forms["aws"], "prowler_provider": ["aws"]},
+        credential_attachment=ATTACHMENT,
+    )
     with pytest.raises(ValueError):
         fresh.execute(ProwlerConfig(), parsed)
     assert factory.calls == []
@@ -298,15 +304,11 @@ def test_execute_rejects_provider_model_that_mismatches_held_provider(
     """Assert execution rejects a provider model that mismatches the held one."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = UniversalProwlerContract(factory)
-    contract.parse_input({**provider_forms["aws"], "prowler_provider": ["aws"]})
-    wrong = AzureProviderInput(
-        provider="azure",
-        azure_tenant_id="t",
-        azure_client_id="c",
-        azure_client_secret=SecretStr("s"),
-        azure_subscription_id="sub",
-        azure_provider="AzureCloud",
+    contract.parse_input(
+        {**provider_forms["aws"], "prowler_provider": ["aws"]},
+        credential_attachment=ATTACHMENT,
     )
+    wrong = parsed_input("azure")
     with pytest.raises(ValueError):
         contract.execute(ProwlerConfig(), wrong)
     assert factory.calls == []
@@ -331,7 +333,8 @@ def test_failed_run_preserves_error_and_empty_findings(
             **provider_forms["gcp"],
             "prowler_provider": ["gcp"],
             "prowler_service_gcp": ["gcp/compute"],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     outcome = universal.execute(ProwlerConfig(), parsed)
     assert outcome.error is engine_error
@@ -339,7 +342,9 @@ def test_failed_run_preserves_error_and_empty_findings(
 
     fixed = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id("gcp/compute")))
     fixed._client_factory = _ClientFactory(failed)
-    fixed_parsed = fixed.parse_input(provider_forms["gcp"])
+    fixed_parsed = fixed.parse_input(
+        provider_forms["gcp"], credential_attachment=ATTACHMENT
+    )
     fixed_outcome = fixed.execute(ProwlerConfig(), fixed_parsed)
     assert fixed_outcome.error is engine_error
     assert fixed_outcome.findings == outcome.findings
@@ -361,7 +366,8 @@ def test_success_preserves_raw_evidence_and_bounded_preview(
     contract = _contract()
     contract._client_factory = factory
     parsed = contract.parse_input(
-        {**provider_forms["aws"], "prowler_provider": ["aws"]}
+        {**provider_forms["aws"], "prowler_provider": ["aws"]},
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
     assert outcome.error is None

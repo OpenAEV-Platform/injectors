@@ -2,7 +2,6 @@ import base64
 import json
 import os
 import subprocess
-import tempfile
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -24,12 +23,10 @@ from stratus.contracts import CONTRACT_REGISTRY, technique_contract_id
 from stratus.contracts.platforms import (
     AWS_CUSTOM_CONTRACT,
     AZURE_CUSTOM_CONTRACT,
+    EKS_CUSTOM_CONTRACT,
     ENTRA_CUSTOM_CONTRACT,
     K8S_CUSTOM_CONTRACT,
-    PLATFORMS,
     PLATFORMS_BY_KEY,
-    CredField,
-    PlatformSpec,
 )
 
 BASE_ENV = {
@@ -59,13 +56,6 @@ def make_injector():
 
 
 def _data(content, contract_id, attachments=None):
-    # The credential source the form sends, unless the test sets its own: the
-    # credential manager with a credential reference, manual credentials
-    # otherwise. Platforms without a credential type ignore it.
-    content = {
-        "credential_source": "credential_manager" if attachments else "manual",
-        **content,
-    }
     data = {
         "injection": {
             "inject_id": "i1",
@@ -77,8 +67,6 @@ def _data(content, contract_id, attachments=None):
         data["attachments"] = attachments
     return data
 
-
-AWS_CREDS = {"aws_access_key_id": "AKIA", "aws_secret_access_key": "secret"}
 
 REFERENCE = "ref-1"
 AUTHORISATION_CODE = "code-1"
@@ -178,80 +166,19 @@ class ResolveTechniqueTest(TestCase):
         )
 
 
-class BuildEnvTest(TestCase):
-    def test_aws_direct_env_and_region_default(self):
-        env, temp_files = mod.OpenAEVStratus._build_env(
-            PLATFORMS_BY_KEY["aws"], AWS_CREDS
-        )
-        self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA")
-        self.assertEqual(env["AWS_REGION"], "us-east-1")
-        self.assertEqual(env["AWS_DEFAULT_REGION"], "us-east-1")
-        self.assertNotIn("AWS_SESSION_TOKEN", env)
-        self.assertEqual(temp_files, [])
-
-    def test_missing_mandatory_field_raises(self):
-        with self.assertRaises(ValueError):
-            mod.OpenAEVStratus._build_env(
-                PLATFORMS_BY_KEY["aws"], {"aws_access_key_id": "AKIA"}
-            )
-
-    def test_gcp_key_materialized_to_temp_file_with_mode(self):
-        env, temp_files = mod.OpenAEVStratus._build_env(
-            PLATFORMS_BY_KEY["gcp"],
-            {"gcp_project_id": "proj", "gcp_service_account_key": '{"type":"x"}'},
-        )
-        path = env["GOOGLE_APPLICATION_CREDENTIALS"]
-        try:
-            self.assertEqual(env["GOOGLE_PROJECT"], "proj")
-            self.assertTrue(path.endswith(".json"))
-            self.assertEqual(temp_files, [path])
-        finally:
-            os.remove(path)
-
-    def test_eks_reuses_aws_credentials(self):
-        env, _ = mod.OpenAEVStratus._build_env(PLATFORMS_BY_KEY["eks"], AWS_CREDS)
-        self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA")
-
-    def test_secret_temp_file_removed_when_later_field_raises(self):
-        # A secret materialized to disk must not leak if a subsequent mandatory
-        # field is missing and _build_env raises before returning.
-        captured = {}
-        real_named_tmp = tempfile.NamedTemporaryFile
-
-        def _spy(*args, **kwargs):
-            handle = real_named_tmp(*args, **kwargs)
-            captured["path"] = handle.name
-            return handle
-
-        platform = PlatformSpec(
-            key="probe",
-            custom_contract_id="probe",
-            label="Probe",
-            cred_fields=[
-                CredField(
-                    key="secret_file",
-                    label="Secret file",
-                    textarea=True,
-                    as_file_env="SECRET_FILE",
-                    file_suffix=".txt",
-                    file_mode=0o600,
-                ),
-                CredField(key="required_after", label="Required after"),
-            ],
-        )
-        with patch.object(mod.tempfile, "NamedTemporaryFile", _spy):
-            with self.assertRaises(ValueError):
-                mod.OpenAEVStratus._build_env(platform, {"secret_file": "topsecret"})
-        self.assertIn("path", captured)
-        self.assertFalse(os.path.exists(captured["path"]))
-
-
 class ProcessMessageTest(TestCase):
     def _callback(self, injector):
         return injector.helper.api.inject.execution_callback.call_args.kwargs["data"]
 
-    def test_fixed_technique_success(self):
+    def _injector(self, payload=None):
         injector = make_injector()
+        injector.helper.api.inject.resolve_attachment_secret.return_value = (
+            payload or AWS_ACCESS_KEY_PAYLOAD
+        )
+        return injector
+
+    def test_fixed_technique_success(self):
+        injector = self._injector()
         injector.stratus.detonate.return_value = StratusResult(
             success=True,
             technique_id=AWS_TECH,
@@ -259,7 +186,7 @@ class ProcessMessageTest(TestCase):
             message="done",
             outputs={"technique": AWS_TECH},
         )
-        injector.process_message(_data(AWS_CREDS, AWS_TECH_CONTRACT))
+        injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
         callback = self._callback(injector)
         self.assertEqual(callback["execution_status"], "SUCCESS")
         self.assertEqual(injector.stratus.detonate.call_args.args[0], AWS_TECH)
@@ -269,50 +196,43 @@ class ProcessMessageTest(TestCase):
         )
 
     def test_custom_contract_uses_supplied_technique(self):
-        injector = make_injector()
+        injector = self._injector()
         injector.stratus.detonate.return_value = StratusResult(
             success=True, technique_id="aws.x", status="DETONATED", message="ok"
         )
-        content = dict(AWS_CREDS, technique_id="aws.discovery.ses-enumerate")
-        injector.process_message(_data(content, AWS_CUSTOM_CONTRACT))
+        content = {"technique_id": "aws.discovery.ses-enumerate"}
+        injector.process_message(_data(content, AWS_CUSTOM_CONTRACT, ATTACHMENTS))
         self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
         self.assertEqual(
             injector.stratus.detonate.call_args.args[0], "aws.discovery.ses-enumerate"
         )
 
     def test_custom_contract_missing_technique_reports_error(self):
-        injector = make_injector()
-        injector.process_message(_data(AWS_CREDS, AWS_CUSTOM_CONTRACT))
+        injector = self._injector()
+        injector.process_message(_data({}, AWS_CUSTOM_CONTRACT, ATTACHMENTS))
         self.assertEqual(self._callback(injector)["execution_status"], "ERROR")
         injector.stratus.detonate.assert_not_called()
-
-    def test_gcp_key_removed_after_success(self):
-        injector = make_injector()
-        injector.stratus.detonate.return_value = StratusResult(
-            success=True, technique_id=GCP_TECH, status="DETONATED", message="ok"
-        )
-        content = {"gcp_project_id": "proj", "gcp_service_account_key": '{"type":"x"}'}
-        injector.process_message(_data(content, GCP_TECH_CONTRACT))
-        self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
-        env = injector.stratus.detonate.call_args.kwargs["env"]
-        self.assertFalse(os.path.exists(env["GOOGLE_APPLICATION_CREDENTIALS"]))
-
-    def test_temp_file_removed_when_detonate_raises(self):
-        injector = make_injector()
-        injector.stratus.detonate.side_effect = RuntimeError("boom")
-        content = {"gcp_project_id": "proj", "gcp_service_account_key": '{"type":"x"}'}
-        injector.process_message(_data(content, GCP_TECH_CONTRACT))
-        self.assertEqual(self._callback(injector)["execution_status"], "ERROR")
-        env = injector.stratus.detonate.call_args.kwargs["env"]
-        self.assertFalse(os.path.exists(env["GOOGLE_APPLICATION_CREDENTIALS"]))
 
     def test_missing_credential_reports_error(self):
-        injector = make_injector()
-        injector.process_message(
-            _data({"aws_access_key_id": "AKIA"}, AWS_TECH_CONTRACT)
-        )
-        self.assertEqual(self._callback(injector)["execution_status"], "ERROR")
-        injector.stratus.detonate.assert_not_called()
+        # The credential is the only source of the cloud credentials: an inject
+        # without one ends in ERROR, whatever its other fields hold.
+        for attachments in (
+            None,
+            {"credential_references": [], "authorisation_code": "x"},
+            {"credential_references": None},
+        ):
+            with self.subTest(attachments=attachments):
+                injector = self._injector()
+                data = _data({}, AWS_TECH_CONTRACT)
+                data["attachments"] = attachments
+                injector.process_message(data)
+                callback = self._callback(injector)
+                self.assertEqual(callback["execution_status"], "ERROR")
+                self.assertEqual(
+                    callback["execution_message"], mod.CREDENTIAL_MISSING_MESSAGE
+                )
+                injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
+                injector.stratus.detonate.assert_not_called()
 
     def test_unknown_contract_reports_error(self):
         injector = make_injector()
@@ -375,19 +295,6 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             ["execution_reception", "resolve_attachment_secret", "execution_callback"],
         )
 
-    def test_reference_wins_over_filled_legacy_fields(self):
-        injector = self._injector(AWS_ACCESS_KEY_PAYLOAD)
-        content = dict(AWS_CREDS, aws_session_token="legacy-token")
-        injector.process_message(_data(content, AWS_TECH_CONTRACT, ATTACHMENTS))
-        self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
-        env = self._detonate_env(injector)
-        self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA-REF")
-        self.assertEqual(env["AWS_SECRET_ACCESS_KEY"], "ref-aws-secret")
-        # No merge: a legacy value the credential does not carry is not used.
-        self.assertNotIn("AWS_SESSION_TOKEN", env)
-        self.assertNotIn("legacy-token", env.values())
-        self.assertNotIn("secret", env.values())
-
     def test_reference_path_does_not_inherit_host_credentials(self):
         injector = self._injector(AWS_ACCESS_KEY_PAYLOAD)
         injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
@@ -395,7 +302,7 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             injector.stratus.detonate.call_args.kwargs["isolate_host_credentials"]
         )
 
-    def test_no_attachments_keeps_the_legacy_path(self):
+    def test_no_attachments_reports_the_missing_credential(self):
         for attachments in (
             None,
             {"credential_references": [], "authorisation_code": "x"},
@@ -403,20 +310,16 @@ class ProcessMessageCredentialReferenceTest(TestCase):
         ):
             with self.subTest(attachments=attachments):
                 injector = self._injector()
-                data = _data(AWS_CREDS, AWS_TECH_CONTRACT)
+                data = _data({}, AWS_TECH_CONTRACT)
                 data["attachments"] = attachments
                 injector.process_message(data)
                 resolve = injector.helper.api.inject.resolve_attachment_secret
                 resolve.assert_not_called()
+                injector.stratus.detonate.assert_not_called()
+                callback = self._callback(injector)
+                self.assertEqual(callback["execution_status"], "ERROR")
                 self.assertEqual(
-                    self._callback(injector)["execution_status"], "SUCCESS"
-                )
-                env = self._detonate_env(injector)
-                self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA")
-                self.assertEqual(env["AWS_REGION"], "us-east-1")
-                self.assertNotIn(
-                    "isolate_host_credentials",
-                    injector.stratus.detonate.call_args.kwargs,
+                    callback["execution_message"], mod.CREDENTIAL_MISSING_MESSAGE
                 )
 
     def test_platform_resolution_codes_reported_in_the_trace(self):
@@ -428,15 +331,12 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             with self.subTest(code=code):
                 error = CredentialResolutionError(code, reference=REFERENCE)
                 injector = self._injector(resolution_error=error)
-                injector.process_message(
-                    _data(AWS_CREDS, AWS_TECH_CONTRACT, ATTACHMENTS)
-                )
+                injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
                 callback = self._callback(injector)
                 self.assertEqual(callback["execution_status"], "ERROR")
                 self.assertEqual(callback["execution_message"], str(error))
                 self.assertTrue(callback["execution_message"].startswith(code.value))
                 self.assertIn(error.message, callback["execution_message"])
-                # The legacy fields are not a fallback for a failed resolution.
                 injector.stratus.detonate.assert_not_called()
                 self._assert_no_secret_reported(injector)
 
@@ -454,7 +354,7 @@ class ProcessMessageCredentialReferenceTest(TestCase):
     def test_missing_authorisation_code_is_access_denied(self):
         injector = self._injector(AWS_ACCESS_KEY_PAYLOAD)
         attachments = {"credential_references": [REFERENCE]}
-        injector.process_message(_data(AWS_CREDS, AWS_TECH_CONTRACT, attachments))
+        injector.process_message(_data({}, AWS_TECH_CONTRACT, attachments))
         callback = self._callback(injector)
         self.assertEqual(callback["execution_status"], "ERROR")
         self.assertTrue(
@@ -467,7 +367,7 @@ class ProcessMessageCredentialReferenceTest(TestCase):
 
     def test_incompatible_credential_type_is_reported(self):
         injector = self._injector(GCP_SERVICE_ACCOUNT_PAYLOAD)
-        injector.process_message(_data(AWS_CREDS, AWS_TECH_CONTRACT, ATTACHMENTS))
+        injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
         callback = self._callback(injector)
         self.assertEqual(callback["execution_status"], "ERROR")
         self.assertTrue(
@@ -479,26 +379,47 @@ class ProcessMessageCredentialReferenceTest(TestCase):
         injector.stratus.detonate.assert_not_called()
         self._assert_no_secret_reported(injector)
 
-    def test_kubernetes_reference_is_incompatible_without_resolution(self):
+    def test_kubernetes_credential_is_resolved_without_a_type_check(self):
+        # No credential type maps to Kubernetes: any credential the user picked
+        # is resolved, never rejected before its secret is read.
         injector = self._injector(AWS_ACCESS_KEY_PAYLOAD)
-        content = {"kubeconfig": "apiVersion: v1", "technique_id": "k8s.x"}
+        content = {"technique_id": "k8s.x"}
         injector.process_message(_data(content, K8S_CUSTOM_CONTRACT, ATTACHMENTS))
-        callback = self._callback(injector)
-        self.assertEqual(callback["execution_status"], "ERROR")
-        self.assertTrue(
-            callback["execution_message"].startswith(
-                CredentialErrorCode.CREDENTIAL_INCOMPATIBLE.value
-            )
+        injector.helper.api.inject.resolve_attachment_secret.assert_called_once_with(
+            "i1", REFERENCE, AUTHORISATION_CODE
         )
-        injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
-        injector.stratus.detonate.assert_not_called()
 
-    def test_kubernetes_without_reference_keeps_the_legacy_path(self):
+    def test_kubernetes_credential_is_incompatible_until_a_secret_type_carries_a_kubeconfig(
+        self,
+    ):
+        for payload in (
+            AWS_ACCESS_KEY_PAYLOAD,
+            {
+                "type": "USERNAME_PASSWORD",
+                "value": {"username": "ref-user", "password": "ref-password"},
+            },
+        ):
+            injector = self._injector(payload)
+            content = {"technique_id": "k8s.x"}
+            injector.process_message(_data(content, K8S_CUSTOM_CONTRACT, ATTACHMENTS))
+            callback = self._callback(injector)
+            self.assertEqual(callback["execution_status"], "ERROR")
+            self.assertTrue(
+                callback["execution_message"].startswith(
+                    CredentialErrorCode.CREDENTIAL_INCOMPATIBLE.value
+                )
+            )
+            injector.stratus.detonate.assert_not_called()
+            self.assertNotIn("ref-password", json.dumps(callback))
+
+    def test_kubernetes_without_credential_reports_the_missing_credential(self):
         injector = self._injector()
-        content = {"kubeconfig": "apiVersion: v1", "technique_id": "k8s.x"}
+        content = {"technique_id": "k8s.x"}
         injector.process_message(_data(content, K8S_CUSTOM_CONTRACT))
-        self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
-        self.assertIn("KUBECONFIG", self._detonate_env(injector))
+        injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
+        callback = self._callback(injector)
+        self.assertEqual(callback["execution_message"], mod.CREDENTIAL_MISSING_MESSAGE)
+        injector.stratus.detonate.assert_not_called()
 
     def test_entra_id_uses_an_azure_credential(self):
         injector = self._injector(AZURE_SERVICE_PRINCIPAL_PAYLOAD)
@@ -509,23 +430,14 @@ class ProcessMessageCredentialReferenceTest(TestCase):
         self.assertEqual(env["AZURE_CLIENT_ID"], "ref-client")
         self.assertEqual(env["AZURE_TENANT_ID"], "ref-tenant")
 
-    def test_every_credential_platform_maps_to_a_provider(self):
-        self.assertEqual(
-            {p.key for p in PLATFORMS} - set(mod.CREDENTIAL_PROVIDER_BY_PLATFORM),
-            {"k8s"},
-        )
-
-    def test_resolved_region_wins_over_the_inject_region(self):
+    def test_resolved_region_is_the_one_of_the_credential(self):
         injector = self._injector(AWS_ACCESS_KEY_PAYLOAD)
-        content = {"aws_region": "eu-west-3"}
-        injector.process_message(_data(content, AWS_TECH_CONTRACT, ATTACHMENTS))
+        injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
         env = self._detonate_env(injector)
         self.assertEqual(env["AWS_REGION"], "us-west-2")
         self.assertEqual(env["AWS_DEFAULT_REGION"], "us-west-2")
 
     def test_default_region_used_when_the_credential_omits_it(self):
-        # The inject region field is hidden with the credential manager: a
-        # stale form value is ignored, the Stratus default applies.
         payload = {
             "type": "AWS_ACCESS_KEY",
             "value": {
@@ -533,13 +445,23 @@ class ProcessMessageCredentialReferenceTest(TestCase):
                 "aws_secret_access_key": "ref-aws-secret",
             },
         }
-        for content in ({"aws_region": " eu-west-3 "}, {}):
-            with self.subTest(content=content):
+        for contract in (AWS_TECH_CONTRACT, EKS_CUSTOM_CONTRACT):
+            with self.subTest(contract=contract):
                 injector = self._injector(payload)
-                injector.process_message(_data(content, AWS_TECH_CONTRACT, ATTACHMENTS))
+                content = {"technique_id": "eks.x"}
+                injector.process_message(_data(content, contract, ATTACHMENTS))
                 env = self._detonate_env(injector)
                 self.assertEqual(env["AWS_REGION"], "us-east-1")
                 self.assertEqual(env["AWS_DEFAULT_REGION"], "us-east-1")
+
+    def test_optional_entra_subscription_is_not_required(self):
+        payload = json.loads(json.dumps(AZURE_SERVICE_PRINCIPAL_PAYLOAD))
+        del payload["value"]["azure_subscription_id"]
+        injector = self._injector(payload)
+        content = {"technique_id": "entra-id.x"}
+        injector.process_message(_data(content, ENTRA_CUSTOM_CONTRACT, ATTACHMENTS))
+        self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
+        self.assertNotIn("AZURE_SUBSCRIPTION_ID", self._detonate_env(injector))
 
     def test_assume_role_region_is_not_overridden(self):
         payload = {
@@ -551,12 +473,10 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             },
         }
         injector = self._injector(payload)
-        injector.process_message(
-            _data({"aws_region": "eu-west-3"}, AWS_TECH_CONTRACT, ATTACHMENTS)
-        )
+        injector.process_message(_data({}, AWS_TECH_CONTRACT, ATTACHMENTS))
         env = self._detonate_env(injector)
-        # The credential region wins over the stale inject form value, and
-        # matches the one written in the materialized profile.
+        # The credential region matches the one written in the materialized
+        # profile.
         self.assertEqual(env["AWS_REGION"], "us-west-2")
         self.assertEqual(env["AWS_DEFAULT_REGION"], "us-west-2")
         self.assertEqual(env["AWS_PROFILE"], "srt-target")
@@ -619,14 +539,11 @@ class ProcessMessageCredentialReferenceTest(TestCase):
         self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA-REF")
         self.assertNotIn("AWS_SESSION_TOKEN", env)
 
-    def test_resolved_subscription_wins_over_the_inject_fields(self):
+    def test_resolved_subscription_is_the_one_of_the_credential(self):
         injector = self._injector(AZURE_SERVICE_PRINCIPAL_PAYLOAD)
-        content = {
-            "azure_subscription_id": "form-subscription",
-            "azure_client_secret": "legacy-secret",
-            "technique_id": "azure.x",
-        }
-        injector.process_message(_data(content, AZURE_CUSTOM_CONTRACT, ATTACHMENTS))
+        injector.process_message(
+            _data(AZURE_CONTENT, AZURE_CUSTOM_CONTRACT, ATTACHMENTS)
+        )
         env = self._detonate_env(injector)
         self.assertEqual(env["AZURE_SUBSCRIPTION_ID"], "ref-subscription")
         self.assertEqual(env["AZURE_CLIENT_SECRET"], "ref-azure-secret")
@@ -635,8 +552,9 @@ class ProcessMessageCredentialReferenceTest(TestCase):
         payload = json.loads(json.dumps(AZURE_SERVICE_PRINCIPAL_PAYLOAD))
         del payload["value"]["azure_subscription_id"]
         injector = self._injector(payload)
-        content = {"azure_subscription_id": "form-subscription", "technique_id": "x"}
-        injector.process_message(_data(content, AZURE_CUSTOM_CONTRACT, ATTACHMENTS))
+        injector.process_message(
+            _data(AZURE_CONTENT, AZURE_CUSTOM_CONTRACT, ATTACHMENTS)
+        )
         injector.stratus.detonate.assert_not_called()
         callback = self._callback(injector)
         self.assertEqual(callback["execution_status"], "ERROR")
@@ -646,39 +564,7 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             "the credential, then run it again.",
         )
 
-    def test_credential_manager_without_credential_is_reported(self):
-        injector = self._injector()
-        injector.process_message(
-            _data({"credential_source": "credential_manager"}, AWS_TECH_CONTRACT)
-        )
-        injector.stratus.detonate.assert_not_called()
-        injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
-        callback = self._callback(injector)
-        self.assertEqual(callback["execution_status"], "ERROR")
-        self.assertEqual(callback["execution_message"], mod.CREDENTIAL_MISSING_MESSAGE)
-
-    def test_manual_credentials_ignore_an_attached_credential(self):
-        injector = self._injector()
-        content = {"credential_source": "manual", **AWS_CREDS}
-        injector.process_message(_data(content, AWS_TECH_CONTRACT, ATTACHMENTS))
-        injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
-        env = injector.stratus.detonate.call_args.kwargs["env"]
-        self.assertEqual(env["AWS_ACCESS_KEY_ID"], "AKIA")
-
-    def test_unknown_credential_source_is_reported(self):
-        for source in (None, "", "other", ["manual", "credential_manager"]):
-            with self.subTest(source=source):
-                injector = self._injector()
-                content = {"credential_source": source, **AWS_CREDS}
-                injector.process_message(_data(content, AWS_TECH_CONTRACT))
-                injector.stratus.detonate.assert_not_called()
-                callback = self._callback(injector)
-                self.assertEqual(
-                    callback["execution_message"],
-                    mod.CREDENTIAL_SOURCE_INVALID_MESSAGE,
-                )
-
-    def test_resolved_project_wins_and_key_file_is_removed_after_success(self):
+    def test_resolved_project_is_set_and_key_file_is_removed_after_success(self):
         seen = {}
 
         def _detonate(technique_id, env, **kwargs):
@@ -691,11 +577,7 @@ class ProcessMessageCredentialReferenceTest(TestCase):
             )
 
         injector = self._injector(GCP_SERVICE_ACCOUNT_PAYLOAD, detonate=_detonate)
-        content = {
-            "gcp_project_id": "form-project",
-            "gcp_service_account_key": '{"type": "legacy"}',
-        }
-        injector.process_message(_data(content, GCP_TECH_CONTRACT, ATTACHMENTS))
+        injector.process_message(_data({}, GCP_TECH_CONTRACT, ATTACHMENTS))
         self.assertEqual(self._callback(injector)["execution_status"], "SUCCESS")
         env = self._detonate_env(injector)
         self.assertEqual(env["GOOGLE_PROJECT"], "ref-project")
@@ -1256,15 +1138,13 @@ class ProcessMessageAuthenticationTest(TestCase):
             for secret in SECRET_VALUES:
                 self.assertNotIn(secret, json.dumps(data))
 
-    def test_legacy_path_names_the_inject_fields(self):
+    def test_missing_credential_sends_no_auth_trace(self):
         injector = self._injector(self._result("AWS"))
-        injector.process_message(_data(AWS_CREDS, AWS_TECH_CONTRACT))
-        auth = self._callbacks(injector)[0]
-        self.assertEqual(
-            auth["execution_message"],
-            "Authenticated against AWS with the inject credential fields",
-        )
+        injector.process_message(_data({}, AWS_TECH_CONTRACT))
+        (complete,) = self._callbacks(injector)
+        self.assertEqual(complete["execution_status"], "ERROR")
         injector.helper.api.inject.resolve_attachment_secret.assert_not_called()
+        injector.stratus.detonate.assert_not_called()
 
     def test_azure_and_gcp_checks_do_not_claim_a_verified_credential(self):
         for platform, label, contract, payload in (

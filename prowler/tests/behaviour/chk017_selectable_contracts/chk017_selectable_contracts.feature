@@ -8,7 +8,7 @@ Feature: CHK.017 selectable service and compliance contracts
 
   Scenario Outline: Selectable service executes the chosen service once
     Given the selectable service contract for "<provider>"
-    And form input with its provider fields and service "<service>"
+    And form input with a credential reference and service "<service>"
     When it is executed against the fake client seam
     Then the seam is called exactly once with service selector "<service>" and no check filters
     And the mapped findings and raw evidence survive the common mapper
@@ -22,7 +22,7 @@ Feature: CHK.017 selectable service and compliance contracts
 
   Scenario Outline: Selectable compliance executes the chosen framework once
     Given the selectable compliance contract for "<provider>"
-    And form input with its provider fields and framework "<framework>"
+    And form input with a credential reference and framework "<framework>"
     When it is executed against the fake client seam
     Then the seam is called exactly once with compliance selector "<framework>" and no service selector or check filters
     And the mapped findings and raw evidence survive the common mapper
@@ -55,7 +55,7 @@ Feature: CHK.017 selectable service and compliance contracts
 
   Scenario: Provider-field rejection is unchanged for selectable contracts
     Given any selectable contract
-    When form input contains a cross-provider field or the provider key
+    When form input contains a foreign field or the provider key
     Then it is rejected with the same safe structure as the fixed contracts
     And the provider key is rejected first even when the select value is also invalid
 

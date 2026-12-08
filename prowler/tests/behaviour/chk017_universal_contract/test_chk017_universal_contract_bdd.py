@@ -24,7 +24,7 @@ from prowler.contracts import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 
-from .conftest import PROVIDER_FORMS
+from tests.support import ATTACHMENT, AUTHORISATION_CODE
 
 PROVIDER_KEY = "prowler_provider"
 SERVICE_KEYS = {
@@ -129,26 +129,8 @@ def _contract(route_name: str) -> Any:
     return DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route_name)))
 
 
-def _expected_credential_fields() -> list[tuple[str, str, bool]]:
-    """Derive the fifteen credential fields from the four fixed contracts.
-
-    The credential reference is excluded: its key is pinned by pyoaev, so the
-    universal form carries one copy.
-    The flag tells whether the field is required, alone or conditionally.
-    """
-    expected: list[tuple[str, str, bool]] = []
-    for provider in ("aws", "azure", "gcp", "kubernetes"):
-        fixed = _contract(provider)
-        for element in fixed.build_provider_fields():
-            if element.key == CREDENTIAL_REFERENCE_KEY:
-                continue
-            mandatory = element.mandatory or bool(element.mandatoryConditionFields)
-            expected.append((provider, element.key, mandatory))
-    return expected
-
-
-def test_form_conditions_every_credential_field_on_provider_select() -> None:
-    """Verify the serialized form conditions every credential field."""
+def test_form_has_one_unconditioned_credential_picker() -> None:
+    """Verify the serialized form has one always shown, required credential."""
     serialized = DEFAULT_PROWLER_CONTRACTS.contracts()
     item = next(
         entry
@@ -157,12 +139,10 @@ def test_form_conditions_every_credential_field_on_provider_select() -> None:
     )
     content = json.loads(str(item["contract_content"]))
     fields = content["fields"]
-    expected_credential = _expected_credential_fields()
-    assert len(fields) == 21
+    assert len(fields) == 6
     assert [f["key"] for f in fields] == [
         PROVIDER_KEY,
         CREDENTIAL_REFERENCE_KEY,
-        *(key for _provider, key, _mandatory in expected_credential),
         *SERVICE_KEYS.values(),
         COMPLIANCE_KEY,
     ]
@@ -182,29 +162,13 @@ def test_form_conditions_every_credential_field_on_provider_select() -> None:
     credential_reference = fields[1]
     assert credential_reference["key"] == CREDENTIAL_REFERENCE_KEY
     assert credential_reference["type"] == "credential-reference"
-    assert credential_reference["mandatory"] is False
+    assert credential_reference["mandatory"] is True
     assert credential_reference["cardinality"] == "1"
     # The provider is chosen through PROVIDER_KEY, so no CredentialType filter.
     assert credential_reference["credential_reference_type"] is None
-    # Shown for a credential provider, next to its legacy credential fields.
-    assert credential_reference["visibleConditionValues"] == {
-        PROVIDER_KEY: ["aws", "azure", "gcp"]
-    }
+    assert credential_reference["visibleConditionFields"] == []
     assert credential_reference["mandatoryConditionFields"] == []
-    mandatory_count = 0
-    for field_entry, (provider, _key, base_mandatory) in zip(
-        fields[2:17], expected_credential, strict=True
-    ):
-        assert field_entry["mandatory"] is False
-        assert field_entry["mandatoryGroups"] == []
-        assert field_entry["visibleConditionValues"] == {PROVIDER_KEY: provider}
-        if base_mandatory:
-            mandatory_count += 1
-            assert field_entry["mandatoryConditionValues"] == {PROVIDER_KEY: provider}
-        else:
-            assert field_entry["mandatoryConditionFields"] == []
-    assert mandatory_count == 3
-    for provider, select in zip(("aws", "azure", "gcp"), fields[17:20], strict=True):
+    for provider, select in zip(("aws", "azure", "gcp"), fields[2:5], strict=True):
         assert select["type"] == "select"
         assert select["mandatory"] is False
         assert select["cardinality"] == "1"
@@ -227,7 +191,7 @@ def test_form_conditions_every_credential_field_on_provider_select() -> None:
                 if route.startswith(f"{provider}/")
             ),
         }
-    compliance = fields[20]
+    compliance = fields[5]
     assert compliance["defaultValue"] == ["__none__"]
     assert compliance["visibleConditionFields"] == []
     assert len(compliance["choices"]) == 15
@@ -261,7 +225,9 @@ def test_empty_scope_selects_run_provider_base_once(
     contract = _contract("universal")
     contract._client_factory = factory
 
-    parsed = contract.parse_input({**PROVIDER_FORMS[provider], PROVIDER_KEY: provider})
+    parsed = contract.parse_input(
+        {PROVIDER_KEY: provider}, credential_attachment=ATTACHMENT
+    )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
     assert len(factory.calls) == 1
@@ -311,11 +277,8 @@ def test_service_scope_runs_exactly_that_service_once(ocsf_record_factory: Any) 
     contract._client_factory = factory
 
     parsed = contract.parse_input(
-        {
-            **PROVIDER_FORMS["aws"],
-            PROVIDER_KEY: "aws",
-            SERVICE_KEYS["aws"]: "aws/s3",
-        }
+        {PROVIDER_KEY: "aws", SERVICE_KEYS["aws"]: "aws/s3"},
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -361,11 +324,8 @@ def test_compliance_scope_runs_exactly_that_framework_once(
     contract._client_factory = factory
 
     parsed = contract.parse_input(
-        {
-            **PROVIDER_FORMS["kubernetes"],
-            PROVIDER_KEY: "kubernetes",
-            COMPLIANCE_KEY: ["cis/kubernetes"],
-        }
+        {PROVIDER_KEY: "kubernetes", COMPLIANCE_KEY: ["cis/kubernetes"]},
+        credential_attachment=ATTACHMENT,
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -400,13 +360,12 @@ def test_both_scope_selects_rejected_before_any_client_call() -> None:
     contract = _contract("universal")
     contract._client_factory = factory
     form = {
-        **PROVIDER_FORMS["gcp"],
         PROVIDER_KEY: "gcp",
         SERVICE_KEYS["gcp"]: "gcp/iam",
         COMPLIANCE_KEY: "iso27001/gcp",
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((SERVICE_KEYS["gcp"], COMPLIANCE_KEY), "scope_conflict"),
     )
@@ -421,13 +380,9 @@ def test_global_compliance_provider_mismatch_rejected_before_any_client_call() -
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract("universal")
     contract._client_factory = factory
-    compliance_mismatch = {
-        **PROVIDER_FORMS["azure"],
-        PROVIDER_KEY: "azure",
-        COMPLIANCE_KEY: "mitre/aws",
-    }
+    compliance_mismatch = {PROVIDER_KEY: "azure", COMPLIANCE_KEY: "mitre/aws"}
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(compliance_mismatch)
+        contract.parse_input(compliance_mismatch, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((COMPLIANCE_KEY,), "scope_provider_mismatch"),
     )
@@ -435,21 +390,35 @@ def test_global_compliance_provider_mismatch_rejected_before_any_client_call() -
     assert factory.calls == []
 
 
-def test_wrong_provider_fields_cannot_satisfy_selected_provider() -> None:
-    """Verify foreign fields are ignored while the selected provider's fail."""
+def test_foreign_provider_fields_are_rejected_like_the_fixed_contract() -> None:
+    """Verify a foreign provider field is rejected with the fixed route structure."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     universal = _contract("universal")
     universal._client_factory = factory
-    form = {**PROVIDER_FORMS["azure"], PROVIDER_KEY: "aws"}
+    foreign = {"azure_tenant_id": "tenant-canary"}
     with pytest.raises(ContractInputError) as universal_error:
-        universal.parse_input(form)
+        universal.parse_input(
+            {**foreign, PROVIDER_KEY: "aws"}, credential_attachment=ATTACHMENT
+        )
     fixed = _contract("aws")
     with pytest.raises(ContractInputError) as fixed_error:
-        fixed.parse_input({})
+        fixed.parse_input(foreign, credential_attachment=ATTACHMENT)
     assert universal_error.value.issues == fixed_error.value.issues
-    for key in PROVIDER_FORMS["azure"]:
-        assert not any(key in issue.location for issue in universal_error.value.issues)
-    assert "tenant-id" not in str(universal_error.value)
+    assert "tenant-canary" not in str(universal_error.value)
+    assert factory.calls == []
+
+
+def test_missing_credential_reference_rejected_before_any_client_call() -> None:
+    """Verify an inject without a credential reference is rejected value-free."""
+    factory = _ClientFactory(CommandResult(specification=_specification()))
+    contract = _contract("universal")
+    contract._client_factory = factory
+    for provider in ("aws", "azure", "gcp", "kubernetes"):
+        with pytest.raises(ContractInputError) as excinfo:
+            contract.parse_input({PROVIDER_KEY: provider}, credential_attachment=None)
+        assert excinfo.value.issues == (
+            ContractInputIssue((CREDENTIAL_REFERENCE_KEY,), "missing"),
+        )
     assert factory.calls == []
 
 
@@ -459,18 +428,14 @@ def test_missing_provider_select_rejected_before_any_client_call() -> None:
     contract = _contract("universal")
     contract._client_factory = factory
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(dict(PROVIDER_FORMS["aws"]))
+        contract.parse_input({}, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((PROVIDER_KEY,), "select_missing"),
     )
     assert factory.calls == []
-    provider_first = {
-        **PROVIDER_FORMS["aws"],
-        PROVIDER_KEY: "provider-canary-bad",
-        "provider": "aws",
-    }
+    provider_first = {PROVIDER_KEY: "provider-canary-bad", "provider": "aws"}
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(provider_first)
+        contract.parse_input(provider_first, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue(("provider",), "extra_forbidden"),
     )
@@ -492,17 +457,14 @@ def test_failed_universal_run_preserves_error_unchanged() -> None:
     universal_factory = _ClientFactory(failed)
     universal._client_factory = universal_factory
     parsed = universal.parse_input(
-        {
-            **PROVIDER_FORMS["gcp"],
-            PROVIDER_KEY: "gcp",
-            SERVICE_KEYS["gcp"]: "gcp/compute",
-        }
+        {PROVIDER_KEY: "gcp", SERVICE_KEYS["gcp"]: "gcp/compute"},
+        credential_attachment=ATTACHMENT,
     )
     outcome = universal.execute(ProwlerConfig(), parsed)
 
     fixed = _contract("gcp/compute")
     fixed._client_factory = _ClientFactory(failed)
-    fixed_parsed = fixed.parse_input(PROVIDER_FORMS["gcp"])
+    fixed_parsed = fixed.parse_input({}, credential_attachment=ATTACHMENT)
     fixed_outcome = fixed.execute(ProwlerConfig(), fixed_parsed)
 
     assert len(universal_factory.calls) == 1
@@ -528,9 +490,9 @@ def test_failed_universal_run_preserves_error_unchanged() -> None:
     # The held selection is reported on the failure path as closed literals...
     assert "selected_provider: gcp" in trace
     assert "service=gcp/compute" in trace
-    # ...while submitted form values stay out of every failure trace.
-    assert "project-id" not in trace
-    assert "project-id" not in fixed_trace
+    # ...while the credential authorisation code stays out of every failure trace.
+    assert AUTHORISATION_CODE not in trace
+    assert AUTHORISATION_CODE not in fixed_trace
 
 
 def test_registry_admits_full_32_catalog_with_stable_identities() -> None:

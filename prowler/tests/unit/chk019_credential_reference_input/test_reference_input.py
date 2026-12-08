@@ -1,4 +1,4 @@
-"""Credential-reference path of the contract input boundary."""
+"""Credential-reference contract input boundary: the only path of an inject."""
 
 from __future__ import annotations
 
@@ -9,10 +9,6 @@ from typing import Any, ClassVar
 from unittest.mock import Mock
 
 import pytest
-from pyoaev.credential import (  # type: ignore[import-untyped]
-    AwsAccessKeySecret,
-    CredentialAttachment,
-)
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -29,85 +25,21 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.provider_inputs import (
-    LEGACY_CREDENTIAL_KEYS,
     AwsProviderInput,
-    AwsReferenceProviderInput,
-    AzureProviderInput,
-    AzureReferenceProviderInput,
     CredentialReferenceProviderInput,
-    GcpProviderInput,
-    GcpReferenceProviderInput,
-    KubernetesProviderInput,
-    KubernetesReferenceProviderInput,
+    ProviderInputError,
+    validate_provider_input,
+)
+from tests.support import (
+    ATTACHMENT,
+    AUTHORISATION_CODE,
+    AWS_ACCOUNT_ID,
+    PROVIDER_CLASSES,
+    REFERENCE,
+    resolved_input,
 )
 
-REFERENCE = "3f1c1e5e-0000-4000-8000-000000000001"
-AUTHORISATION_CODE = "AUTHORISATION-CODE-CANARY"
-ATTACHMENT = CredentialAttachment(REFERENCE, AUTHORISATION_CODE)
-
-# The fields no credential provides: required with and without a reference.
-NON_CREDENTIAL_FORMS: dict[str, dict[str, str]] = {
-    "aws": {"aws_account_id": "123456789012"},
-    "azure": {},
-    "gcp": {},
-    "kubernetes": {"kubernetes_context": "context-id"},
-}
-# The scope and cloud settings a credential carries: dropped with a credential
-# reference like the credential fields.
-LEGACY_SETTING_FORMS: dict[str, dict[str, str]] = {
-    "aws": {"aws_region": "eu-west-1"},
-    "azure": {
-        "azure_subscription_id": "subscription-id",
-        "azure_provider": "AzureCloud",
-    },
-    "gcp": {"gcp_project_id": "project-id"},
-}
-
-
-# Non-credential fields no credential provides: still required with a reference.
-# The AWS account and endpoint are not: the credential overrides them, and the
-# form values in use are only checked once it is resolved.
-REQUIRED_REFERENCE_FIELDS: dict[str, str] = {
-    "kubernetes": "kubernetes_context",
-}
-# Scope fields: with a credential reference, from the credential only.
-SCOPE_FIELDS: dict[str, str] = {
-    "aws": "aws_region",
-    "azure": "azure_subscription_id",
-    "gcp": "gcp_project_id",
-}
-LEGACY_CREDENTIAL_FORMS: dict[str, dict[str, str]] = {
-    "aws": {
-        "aws_access_key_id": "LEGACY-ACCESS-KEY-CANARY",
-        "aws_secret_access_key": "LEGACY-SECRET-CANARY",
-        "aws_session_token": "LEGACY-TOKEN-CANARY",
-    },
-    "azure": {
-        "azure_tenant_id": "LEGACY-TENANT-CANARY",
-        "azure_client_id": "LEGACY-CLIENT-CANARY",
-        "azure_client_secret": "LEGACY-SECRET-CANARY",
-    },
-    "gcp": {"gcp_service_account_json": "LEGACY-JSON-CANARY"},
-    "kubernetes": {
-        "kubernetes_kubeconfig": (
-            "apiVersion: v1\nkind: Config\nusers:\n- name: u\n"
-            "  user:\n    token: LEGACY-KUBECONFIG-CANARY\n"
-        )
-    },
-}
-LEGACY_MODELS: dict[str, type[Any]] = {
-    "aws": AwsProviderInput,
-    "azure": AzureProviderInput,
-    "gcp": GcpProviderInput,
-    "kubernetes": KubernetesProviderInput,
-}
-REFERENCE_MODELS: dict[str, type[Any]] = {
-    "aws": AwsReferenceProviderInput,
-    "azure": AzureReferenceProviderInput,
-    "gcp": GcpReferenceProviderInput,
-    "kubernetes": KubernetesReferenceProviderInput,
-}
-PROVIDERS = tuple(NON_CREDENTIAL_FORMS)
+PROVIDERS = tuple(PROVIDER_CLASSES)
 # One route of each executable shape (base, fixed service, fixed compliance,
 # selectable service, selectable compliance) and its extra select inputs.
 ROUTE_CASES: tuple[tuple[str, str, dict[str, str]], ...] = (
@@ -118,6 +50,20 @@ ROUTE_CASES: tuple[tuple[str, str, dict[str, str]], ...] = (
     ("aws/select-service", "aws", {"prowler_service": "s3"}),
     ("gcp/select-compliance", "gcp", {"prowler_compliance": "cis_3.0_gcp"}),
 )
+# The scope fields the credential provides, reported missing until resolved.
+SCOPE_FIELDS: dict[str, tuple[str, ...]] = {
+    "aws": ("aws_region",),
+    "azure": ("azure_subscription_id",),
+    "gcp": ("gcp_project_id",),
+    "kubernetes": (),
+}
+# Form fields of the former manual credentials: no model accepts them anymore.
+STALE_FORM_FIELDS: dict[str, dict[str, str]] = {
+    "aws": {"aws_access_key_id": "STALE-ACCESS-KEY-CANARY", "aws_region": "eu-west-1"},
+    "azure": {"azure_client_secret": "STALE-SECRET-CANARY"},
+    "gcp": {"gcp_service_account_json": "STALE-JSON-CANARY"},
+    "kubernetes": {"kubernetes_kubeconfig": "STALE-KUBECONFIG-CANARY"},
+}
 
 
 def _contract(route: str) -> BaseProwlerContract:
@@ -171,404 +117,170 @@ class _ClientFactory:
         )
 
 
-def test_legacy_credential_keys_are_exactly_the_manual_only_fields() -> None:
-    """The credential fields and the settings a credential carries are dropped."""
-    assert dict(LEGACY_CREDENTIAL_KEYS) == {
-        provider: frozenset(fields) | frozenset(LEGACY_SETTING_FORMS.get(provider, {}))
-        for provider, fields in LEGACY_CREDENTIAL_FORMS.items()
-    }
-
-
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_reference_models_keep_every_non_credential_field(provider: str) -> None:
-    """The reference model is the legacy model minus its manual-only fields."""
-    legacy_fields = set(LEGACY_MODELS[provider].model_fields)
-    reference_fields = set(REFERENCE_MODELS[provider].model_fields)
-    assert reference_fields == (legacy_fields - LEGACY_CREDENTIAL_KEYS[provider]) | {
+def test_provider_models_are_credential_reference_inputs(provider: str) -> None:
+    """Every provider model holds only its provider and its credential."""
+    model = PROVIDER_CLASSES[provider]
+    assert issubclass(model, CredentialReferenceProviderInput)
+    assert set(model.model_fields) == {
+        "provider",
         "credential_attachment",
         "resolved_secret",
     }
-    assert issubclass(REFERENCE_MODELS[provider], CredentialReferenceProviderInput)
 
 
 @pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
-def test_reference_with_empty_legacy_fields_parses_the_reference_model(
+def test_an_inject_with_a_credential_parses_the_provider_model(
     route: str, provider: str, selects: dict[str, str]
 ) -> None:
-    """The credential manager needs no manual credentials field at all."""
+    """The form holds no provider field: the credential is the whole input."""
     parsed = _contract(route).parse_input(
-        {
-            **NON_CREDENTIAL_FORMS[provider],
-            **selects,
-            "credential_reference": REFERENCE,
-        },
+        {**selects, "credential_reference": REFERENCE},
         credential_attachment=ATTACHMENT,
     )
 
-    assert type(parsed) is REFERENCE_MODELS[provider]
+    assert type(parsed) is PROVIDER_CLASSES[provider]
     assert parsed.credential_attachment == ATTACHMENT
-    for key, value in NON_CREDENTIAL_FORMS[provider].items():
-        assert getattr(parsed, key) == value
+    assert parsed.resolved_secret is None
 
 
 @pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
-def test_reference_with_blank_legacy_fields_parses_the_reference_model(
+def test_an_inject_without_a_credential_is_rejected(
     route: str, provider: str, selects: dict[str, str]
 ) -> None:
-    """The form sends "" for every hidden field: none of them is validated."""
-    blank = dict.fromkeys(
-        (*LEGACY_CREDENTIAL_FORMS[provider], *LEGACY_SETTING_FORMS.get(provider, {})),
-        "",
-    )
-    parsed = _contract(route).parse_input(
-        {**NON_CREDENTIAL_FORMS[provider], **blank, **selects},
-        credential_attachment=ATTACHMENT,
-    )
-
-    assert type(parsed) is REFERENCE_MODELS[provider]
-
-
-@pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
-def test_reference_ignores_filled_legacy_fields(
-    route: str, provider: str, selects: dict[str, str]
-) -> None:
-    """The credential wins: filled manual fields are dropped, not merged."""
-    parsed = _contract(route).parse_input(
-        {
-            **NON_CREDENTIAL_FORMS[provider],
-            **LEGACY_CREDENTIAL_FORMS[provider],
-            **LEGACY_SETTING_FORMS.get(provider, {}),
-            **selects,
-        },
-        credential_attachment=ATTACHMENT,
-    )
-
-    assert type(parsed) is REFERENCE_MODELS[provider]
-    for key in (
-        *LEGACY_CREDENTIAL_FORMS[provider],
-        *LEGACY_SETTING_FORMS.get(provider, {}),
-    ):
-        assert not hasattr(parsed, key)
-    for output in _outputs(parsed):
-        assert "CANARY" not in output
-
-
-@pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
-def test_without_a_credential_the_strict_legacy_model_is_kept(
-    route: str, provider: str, selects: dict[str, str]
-) -> None:
-    """Without an attached credential, the credential fields are required."""
-    contract = _contract(route)
-    form = {
-        **NON_CREDENTIAL_FORMS[provider],
-        **LEGACY_SETTING_FORMS.get(provider, {}),
-        **selects,
-    }
-
-    parsed = contract.parse_input({**form, **LEGACY_CREDENTIAL_FORMS[provider]})
-    assert type(parsed) is LEGACY_MODELS[provider]
-
+    """No credential reference, no provider access: nothing else is accepted."""
+    del provider
     with pytest.raises(ContractInputError) as raised:
-        contract.parse_input(form)
-    assert {issue.error_type for issue in raised.value.issues} == {"missing"}
+        _contract(route).parse_input(selects, credential_attachment=None)
+    assert raised.value.issues == (
+        ContractInputIssue(("credential_reference",), "missing"),
+    )
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_validate_provider_input_requires_an_attachment(provider: str) -> None:
+    """The model boundary reports the missing credential without any value."""
+    with pytest.raises(ProviderInputError) as raised:
+        validate_provider_input({"provider": provider}, None)
+    assert [(issue.location, issue.error_type) for issue in raised.value.issues] == [
+        (("credential_reference",), "missing")
+    ]
+
+
+@pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
+def test_stale_manual_credential_fields_are_rejected_without_their_value(
+    route: str, provider: str, selects: dict[str, str]
+) -> None:
+    """A saved inject still holding manual fields fails: they are not ignored."""
+    with pytest.raises(ContractInputError) as raised:
+        _contract(route).parse_input(
+            {**STALE_FORM_FIELDS[provider], **selects},
+            credential_attachment=ATTACHMENT,
+        )
+
+    assert {issue.error_type for issue in raised.value.issues} == {"extra_forbidden"}
+    assert "CANARY" not in repr(raised.value)
+    assert "CANARY" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
     ("route", "provider", "selects"),
-    [case for case in ROUTE_CASES if case[1] in REQUIRED_REFERENCE_FIELDS],
+    [case for case in ROUTE_CASES if case[1] in ("aws", "azure", "gcp")],
 )
-def test_reference_still_validates_non_credential_fields(
+def test_scope_comes_from_the_credential_only(
     route: str, provider: str, selects: dict[str, str]
 ) -> None:
-    """Dropping the credential fields does not relax the other fields."""
-    form = {**NON_CREDENTIAL_FORMS[provider], **selects}
-    missing_key = REQUIRED_REFERENCE_FIELDS[provider]
-    del form[missing_key]
-
-    with pytest.raises(ContractInputError) as raised:
-        _contract(route).parse_input(form, credential_attachment=ATTACHMENT)
-    assert raised.value.issues == (
-        ContractInputIssue((provider, missing_key), "missing"),
-    )
+    """Nothing resolved yet: the scope is reported missing."""
+    parsed = _contract(route).parse_input(selects, credential_attachment=ATTACHMENT)
+    assert parsed.missing_scope_fields() == SCOPE_FIELDS[provider]
 
 
-@pytest.mark.parametrize(
-    ("route", "provider", "selects"),
-    [case for case in ROUTE_CASES if case[1] in SCOPE_FIELDS],
-)
-def test_reference_scope_comes_from_the_credential_only(
-    route: str, provider: str, selects: dict[str, str]
-) -> None:
-    """Region, subscription, and project of the form are ignored."""
-    form = {
-        **NON_CREDENTIAL_FORMS[provider],
-        **LEGACY_SETTING_FORMS[provider],
-        **selects,
-    }
-
-    parsed = _contract(route).parse_input(form, credential_attachment=ATTACHMENT)
-    assert type(parsed) is REFERENCE_MODELS[provider]
-    # Nothing resolved yet: the scope is reported missing, form value or not.
-    assert parsed.missing_scope_fields() == (SCOPE_FIELDS[provider],)
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_resolved_credential_provides_every_scope_field(provider: str) -> None:
+    """A complete credential leaves no scope field missing."""
+    assert resolved_input(provider).missing_scope_fields() == ()
 
 
-@pytest.mark.parametrize("provider", tuple(SCOPE_FIELDS))
-def test_universal_reference_with_every_field_blank(provider: str) -> None:
-    """The universal form sends "" for every hidden field of every provider."""
-    every_field_blank = {
-        key: ""
-        for forms in (
-            NON_CREDENTIAL_FORMS,
-            LEGACY_SETTING_FORMS,
-            LEGACY_CREDENTIAL_FORMS,
-        )
-        for form in forms.values()
-        for key in form
-    }
-    form = {
-        **every_field_blank,
-        **NON_CREDENTIAL_FORMS[provider],
-        "prowler_provider": provider,
-    }
-
-    parsed = _contract("universal").parse_input(form, credential_attachment=ATTACHMENT)
-    assert type(parsed) is REFERENCE_MODELS[provider]
-
-
-def test_legacy_blank_aws_region_is_still_rejected() -> None:
-    """Without a credential, the form is the region source: "" is invalid."""
-    form = {
-        **NON_CREDENTIAL_FORMS["aws"],
-        **LEGACY_CREDENTIAL_FORMS["aws"],
-    }
-    with pytest.raises(ContractInputError) as raised:
-        _contract("aws").parse_input({**form, "aws_region": ""})
-    assert raised.value.issues == (
-        ContractInputIssue(("aws", "aws_region"), "value_error"),
-    )
-
-
-@pytest.mark.parametrize(
-    "form",
-    (
-        {"aws_account_id": "ACCOUNT-CANARY"},
-        {"aws_endpoint_url": "https://user:pass@example.test"},
-        {"aws_account_id": "", "aws_endpoint_url": ""},
-        {},
-    ),
-)
-def test_reference_does_not_check_the_form_account_and_endpoint_when_parsing(
-    form: dict[str, str],
-) -> None:
-    """The credential may override them: they are only checked once resolved."""
-    parsed = _contract("aws").parse_input(form, credential_attachment=ATTACHMENT)
-
-    assert isinstance(parsed, AwsReferenceProviderInput)
-
-
-def test_form_account_and_endpoint_are_ignored_when_the_credential_has_them() -> None:
-    """The account and endpoint of the credential win, whatever the form holds."""
-    provider = AwsReferenceProviderInput(
-        provider="aws",
-        credential_attachment=ATTACHMENT,
-        aws_account_id="ACCOUNT-CANARY",
-        aws_endpoint_url="https://user:pass@example.test",
-    ).with_resolved_secret(
-        AwsAccessKeySecret(
-            aws_access_key_id="ACCESS-KEY-CANARY",
-            aws_secret_access_key="SECRET-KEY-CANARY",  # noqa: S106
-            aws_default_region="us-east-1",
-            aws_account_id="999999999999",
-            aws_endpoint_url="http://mock.example.test",
-        )
-    )
-
-    assert provider.form_fallback_issues() == ()
-    assert provider.effective_aws_account_id == "999999999999"
-    assert provider.effective_aws_endpoint_url == "http://mock.example.test"
-
-
-@pytest.mark.parametrize(
-    ("account", "error_type"),
-    (
-        (None, "missing"),
-        ("ACCOUNT-CANARY", "string_pattern_mismatch"),
-        ("12345678901", "string_pattern_mismatch"),
-        ("123456789012\n", "string_pattern_mismatch"),
-        (" ", "string_pattern_mismatch"),
-    ),
-)
-def test_form_account_in_use_is_checked_without_echoing_it(
-    account: str | None, error_type: str
-) -> None:
-    """A credential without account falls back on the form one, checked as before."""
-    provider = AwsReferenceProviderInput(
-        provider="aws", credential_attachment=ATTACHMENT, aws_account_id=account
-    ).with_resolved_secret(
-        AwsAccessKeySecret(
-            aws_access_key_id="ACCESS-KEY-CANARY",
-            aws_secret_access_key="SECRET-KEY-CANARY",  # noqa: S106
-        )
-    )
-
-    assert provider.form_fallback_issues() == (("aws_account_id", error_type),)
-
-
-def test_valid_form_account_is_the_fallback_of_a_credential_without_one() -> None:
-    """A credential without account keeps using the valid form account."""
-    provider = AwsReferenceProviderInput(
-        provider="aws",
-        credential_attachment=ATTACHMENT,
-        aws_account_id="123456789012",
-    ).with_resolved_secret(
-        AwsAccessKeySecret(
-            aws_access_key_id="ACCESS-KEY-CANARY",
-            aws_secret_access_key="SECRET-KEY-CANARY",  # noqa: S106
-        )
-    )
-
-    assert provider.form_fallback_issues() == ()
-    assert provider.effective_aws_account_id == "123456789012"
-
-
-def test_form_endpoint_in_use_is_checked_as_a_safe_url() -> None:
-    """The AWS endpoint override keeps its validator when it is the one in use."""
-    secret = AwsAccessKeySecret(
-        aws_access_key_id="ACCESS-KEY-CANARY",
-        aws_secret_access_key="SECRET-KEY-CANARY",  # noqa: S106
-        aws_account_id="999999999999",
-    )
-    provider = AwsReferenceProviderInput(
-        provider="aws",
-        credential_attachment=ATTACHMENT,
-        aws_endpoint_url="https://user:pass@example.test",
-    ).with_resolved_secret(secret)
-
-    assert provider.form_fallback_issues() == (("aws_endpoint_url", "value_error"),)
-
-
-def test_reference_normalizes_a_blank_aws_endpoint_to_none() -> None:
-    """An empty optional endpoint is treated as absent, as on the legacy path."""
-    parsed = _contract("aws").parse_input(
-        {**NON_CREDENTIAL_FORMS["aws"], "aws_endpoint_url": ""},
-        credential_attachment=ATTACHMENT,
-    )
-    assert isinstance(parsed, AwsReferenceProviderInput)
-    assert parsed.aws_endpoint_url is None
+def test_the_aws_account_comes_from_the_credential() -> None:
+    """The account is the one of the resolved credential, never of the form."""
+    assert resolved_input("aws").effective_aws_account_id == AWS_ACCOUNT_ID
+    unresolved = _contract("aws").parse_input({}, credential_attachment=ATTACHMENT)
+    assert unresolved.effective_aws_account_id is None
+    assert unresolved.effective_aws_endpoint_url is None
 
 
 def test_form_cannot_forge_a_credential_attachment() -> None:
     """Only the job attachment reaches the model, never a form value."""
-    forged = {**NON_CREDENTIAL_FORMS["aws"], "credential_attachment": "forged"}
+    parsed = _contract("aws").parse_input(
+        {"credential_attachment": "forged"}, credential_attachment=ATTACHMENT
+    )
+    assert isinstance(parsed, AwsProviderInput)
+    assert parsed.credential_attachment is ATTACHMENT
 
-    with pytest.raises(ContractInputError) as raised:
-        _contract("aws").parse_input(
-            {
-                **forged,
-                **LEGACY_CREDENTIAL_FORMS["aws"],
-                **LEGACY_SETTING_FORMS["aws"],
-            }
-        )
-    assert raised.value.issues == (
-        ContractInputIssue(("aws", "credential_attachment"), "extra_forbidden"),
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_universal_parses_the_selected_provider_model(provider: str) -> None:
+    """Universal validates the selected provider alone, with the credential."""
+    factory = _ClientFactory()
+    contract = type(_contract("universal"))(factory)
+    parsed = contract.parse_input(
+        {"prowler_provider": provider, "credential_reference": REFERENCE},
+        credential_attachment=ATTACHMENT,
     )
 
-    parsed = _contract("aws").parse_input(forged, credential_attachment=ATTACHMENT)
-    assert isinstance(parsed, AwsReferenceProviderInput)
-    assert parsed.credential_attachment is ATTACHMENT
+    assert type(parsed) is PROVIDER_CLASSES[provider]
+    contract.execute(Mock(), parsed)
+    assert factory.providers == [parsed]
+    assert contract.safe_request_info(parsed)["selected_provider"] == provider
+
+
+def test_universal_without_a_credential_is_rejected() -> None:
+    """Universal has no credential-less path either."""
+    with pytest.raises(ContractInputError) as raised:
+        _contract("universal").parse_input(
+            {"prowler_provider": "gcp"}, credential_attachment=None
+        )
+    assert raised.value.issues == (
+        ContractInputIssue(("credential_reference",), "missing"),
+    )
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_authorisation_code_never_reaches_ordinary_output(provider: str) -> None:
     """The authorisation code is kept out of repr, str, dumps and log metadata."""
-    parsed = REFERENCE_MODELS[provider](
-        provider=provider,
-        credential_attachment=ATTACHMENT,
-        **NON_CREDENTIAL_FORMS[provider],
-    )
+    parsed = resolved_input(provider)
 
     for output in (*_outputs(parsed), json.dumps(parsed.safe_log_metadata())):
         assert AUTHORISATION_CODE not in output
+        assert "CANARY" not in output
     assert "credential_attachment" not in parsed.model_dump()
+    assert "resolved_secret" not in parsed.model_dump()
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_reference_log_metadata_names_the_reference_only(provider: str) -> None:
-    """Log metadata carries the reference id and the non-credential context."""
-    parsed = REFERENCE_MODELS[provider](
-        provider=provider,
-        credential_attachment=ATTACHMENT,
-        **NON_CREDENTIAL_FORMS[provider],
-    )
+def test_log_metadata_names_the_reference_only(provider: str) -> None:
+    """Log metadata carries the reference id and the scope of the credential."""
+    metadata = resolved_input(provider).safe_log_metadata()
 
-    metadata = parsed.safe_log_metadata()
     assert metadata["credential_reference_present"] is True
     assert metadata["credential_reference"] == REFERENCE
-    for key, value in NON_CREDENTIAL_FORMS[provider].items():
-        assert metadata[key] == value
 
 
 @pytest.mark.parametrize(("route", "provider", "selects"), ROUTE_CASES)
-def test_reference_input_passes_the_contract_execution_type_gates(
+def test_input_passes_the_contract_execution_type_gates(
     route: str, provider: str, selects: dict[str, str]
 ) -> None:
-    """Every contract shape forwards the reference input to the CHK.004 seam."""
+    """Every contract shape forwards the input to the CHK.004 seam."""
+    del provider
     factory = _ClientFactory()
     contract = type(_contract(route))(factory)
-    parsed = contract.parse_input(
-        {**NON_CREDENTIAL_FORMS[provider], **selects},
-        credential_attachment=ATTACHMENT,
-    )
+    parsed = contract.parse_input(selects, credential_attachment=ATTACHMENT)
 
     outcome = contract.execute(Mock(), parsed)
 
     assert outcome.error is None
     assert factory.providers == [parsed]
     assert contract.safe_request_info(parsed)["route"] == route
-
-
-@pytest.mark.parametrize("provider", PROVIDERS)
-def test_universal_reference_is_scoped_to_the_selected_provider(provider: str) -> None:
-    """Universal drops every provider's credentials and keeps the selected scope."""
-    every_credential = {
-        key: value
-        for forms in (LEGACY_CREDENTIAL_FORMS, LEGACY_SETTING_FORMS)
-        for credentials in forms.values()
-        for key, value in credentials.items()
-    }
-    factory = _ClientFactory()
-    contract = type(_contract("universal"))(factory)
-    parsed = contract.parse_input(
-        {
-            **every_credential,
-            "prowler_provider": provider,
-            **NON_CREDENTIAL_FORMS[provider],
-            "credential_reference": REFERENCE,
-        },
-        credential_attachment=ATTACHMENT,
-    )
-
-    assert type(parsed) is REFERENCE_MODELS[provider]
-    for output in _outputs(parsed):
-        assert "CANARY" not in output
-    contract.execute(Mock(), parsed)
-    assert factory.providers == [parsed]
-    assert contract.safe_request_info(parsed)["selected_provider"] == provider
-
-
-def test_universal_without_a_credential_keeps_the_strict_legacy_model() -> None:
-    """Without an attached credential, the provider's credential fields are required."""
-    contract = _contract("universal")
-    with pytest.raises(ContractInputError) as raised:
-        contract.parse_input(
-            {
-                "prowler_provider": "gcp",
-                **LEGACY_SETTING_FORMS["gcp"],
-            }
-        )
-    assert raised.value.issues == (
-        ContractInputIssue(("gcp", "gcp_service_account_json"), "missing"),
-    )
 
 
 class _RecordingContract(BaseProwlerContract):
@@ -629,13 +341,6 @@ def _callback_status(helper: Mock) -> str:
     return str(callback["execution_status"])
 
 
-_MANUAL_AWS_CONTENT = {
-    **NON_CREDENTIAL_FORMS["aws"],
-    **LEGACY_SETTING_FORMS["aws"],
-    **LEGACY_CREDENTIAL_FORMS["aws"],
-}
-
-
 def test_runtime_forwards_the_first_reference_of_the_job_attachment() -> None:
     """The job attachment reaches the parse boundary as a CredentialAttachment."""
     helper = _process(
@@ -643,10 +348,7 @@ def test_runtime_forwards_the_first_reference_of_the_job_attachment() -> None:
             "credential_references": [REFERENCE, "second-reference"],
             "authorisation_code": AUTHORISATION_CODE,
         },
-        {
-            **NON_CREDENTIAL_FORMS["aws"],
-            "credential_reference": REFERENCE,
-        },
+        {"credential_reference": REFERENCE},
     )
 
     assert _RecordingContract.attachments == [ATTACHMENT]
@@ -654,18 +356,18 @@ def test_runtime_forwards_the_first_reference_of_the_job_attachment() -> None:
 
 
 @pytest.mark.parametrize("attachments", (None, {}, {"credential_references": []}))
-def test_runtime_without_reference_keeps_the_legacy_path(attachments: object) -> None:
-    """Without a reference, the legacy fields are parsed."""
-    helper = _process(attachments, _MANUAL_AWS_CONTENT)
+def test_runtime_without_reference_ends_in_error(attachments: object) -> None:
+    """Without a reference there is no path left: the inject ends in ERROR."""
+    helper = _process(attachments, {})
 
     assert _RecordingContract.attachments == [None]
-    assert _callback_status(helper) == "SUCCESS"
+    assert _callback_status(helper) == "ERROR"
     helper.api.inject.resolve_attachment_secret.assert_not_called()
 
 
 def test_runtime_reference_without_authorisation_code_ends_in_error() -> None:
     """A reference without its authorisation code never reaches the parser."""
-    helper = _process({"credential_references": [REFERENCE]}, _MANUAL_AWS_CONTENT)
+    helper = _process({"credential_references": [REFERENCE]}, {})
 
     assert _RecordingContract.attachments == []
     assert _callback_status(helper) == "ERROR"

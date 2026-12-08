@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import pytest
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import parse_resolved_secret
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -19,10 +20,12 @@ from prowler._core.cli_engine import (
 from prowler._core.prowler_client import (
     OUTPUT_ARTIFACT_FILENAME,
     ProwlerClientFactory,
+    TemporaryCredentialLeaseFactory,
 )
 from prowler.contracts import (
     CREDENTIAL_REFERENCE_KEY,
     DEFAULT_PROWLER_CONTRACTS,
+    ContractInputError,
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import (
@@ -30,9 +33,18 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from prowler.models.provider_inputs import AwsProviderInput
+from tests.support import ATTACHMENT, parsed_input
 
-from .conftest import RecordingLogger
+from .conftest import (
+    ATTACHMENTS,
+    AZURE_ENVIRONMENT,
+    AZURE_PAYLOAD,
+    CLIENT_ID_CANARY,
+    CLIENT_SECRET_CANARY,
+    SUBSCRIPTION_ID,
+    TENANT_CANARY,
+    RecordingLogger,
+)
 
 _ROUTES = (("azure/iam", "iam"), ("azure/storage", "storage"))
 _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
@@ -43,6 +55,7 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 
 
 def _specification(arguments: tuple[str, ...] = ()) -> ExecutionSpecification:
@@ -79,6 +92,13 @@ def _contract(route: str) -> Any:
     return DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route)))
 
 
+def _resolved_azure(contract: Any, form: dict[str, object]) -> Any:
+    """Parse the Azure form, then attach its resolved service principal."""
+    secret = parse_resolved_secret(AZURE_PAYLOAD)
+    provider = contract.parse_input(form, credential_attachment=ATTACHMENT)
+    return provider.with_resolved_secret(secret)
+
+
 @pytest.mark.parametrize(("route", "service"), _ROUTES)
 def test_route_selects_exact_service_once(
     route: str, service: str, azure_form: dict[str, object]
@@ -88,7 +108,10 @@ def test_route_selects_exact_service_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    contract.execute(ProwlerConfig(), contract.parse_input(azure_form))
+    contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(azure_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2:] == ((), service)
@@ -139,11 +162,6 @@ def test_registry_has_32_canonical_contracts_with_exact_provider_fields() -> Non
         assert service.casefold() in content["label"]["en"].casefold()
         assert tuple(field["key"] for field in content["fields"]) == (
             CREDENTIAL_REFERENCE_KEY,
-            "azure_tenant_id",
-            "azure_client_id",
-            "azure_client_secret",
-            "azure_subscription_id",
-            "azure_provider",
         )
         assert all(route in output["labels"] for output in content["outputs"])
 
@@ -167,50 +185,30 @@ def test_unsupported_contract_selector_is_rejected_pre_client(
     contract = InvalidServiceContract(factory)
 
     with pytest.raises(ValueError, match="unsupported Azure service selector"):
-        contract.execute(ProwlerConfig(), contract.parse_input(azure_form))
+        contract.execute(
+            ProwlerConfig(),
+            contract.parse_input(azure_form, credential_attachment=ATTACHMENT),
+        )
 
     assert factory.calls == []
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    (
-        "azure_tenant_id",
-        "azure_client_id",
-        "azure_client_secret",
-        "azure_subscription_id",
-        "azure_provider",
-    ),
-)
-def test_blank_provider_field_is_rejected_pre_client(
-    azure_form: dict[str, object], field_name: str
+@pytest.mark.parametrize(("route", "_service"), _ROUTES)
+def test_missing_credential_is_rejected_pre_client(
+    azure_form: dict[str, object], route: str, _service: str
 ) -> None:
-    """Service routes inherit structural nonblank validation before execution."""
+    """Service routes require the credential reference before execution."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
-    contract = _contract("azure/iam")
+    contract = _contract(route)
     contract._client_factory = factory
 
-    with pytest.raises(ValueError):
-        contract.parse_input({**azure_form, field_name: " \t"})
+    with pytest.raises(ContractInputError) as caught:
+        contract.parse_input(azure_form, credential_attachment=None)
 
+    assert [(issue.location, issue.error_type) for issue in caught.value.issues] == [
+        (("credential_reference",), "missing")
+    ]
     assert factory.calls == []
-
-
-def test_nonblank_provider_fields_receive_no_semantic_or_live_validation() -> None:
-    """Opaque nonblank identifiers parse locally; the cloud environment is a closed set."""
-    contract = _contract("azure/storage")
-    provider = contract.parse_input(
-        {
-            "azure_tenant_id": "!",
-            "azure_client_id": "?",
-            "azure_client_secret": "#",
-            "azure_subscription_id": "$",
-            "azure_provider": "AzureCloud",
-        }
-    )
-
-    assert provider.azure_tenant_id == "!"
-    assert provider.azure_subscription_id == "$"
 
 
 def test_mapping_order_shared_outputs_and_dynamic_trace(
@@ -233,7 +231,7 @@ def test_mapping_order_shared_outputs_and_dynamic_trace(
     )
     contract = _contract("azure/storage")
     contract._client_factory = factory
-    provider = contract.parse_input(azure_form)
+    provider = _resolved_azure(contract, azure_form)
 
     outcome = contract.execute(ProwlerConfig(), provider)
     payload = contract.output_payload(outcome.findings)
@@ -260,12 +258,8 @@ def test_mapping_order_shared_outputs_and_dynamic_trace(
     assert outcome.raw_output_bytes == len(artifact)
     assert "azure/storage" in trace
     assert "service=storage" in trace
-    canaries = (
-        azure_form["azure_tenant_id"],
-        azure_form["azure_client_id"],
-        azure_form["azure_client_secret"],
-    )
-    assert all(str(marker) not in trace for marker in canaries)
+    canaries = (TENANT_CANARY, CLIENT_ID_CANARY, CLIENT_SECRET_CANARY)
+    assert all(marker not in trace for marker in canaries)
 
 
 @dataclass
@@ -311,19 +305,16 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _NoLeaseFactory:
-    calls: int = 0
-
-    def create(self, secret: Any, *, suffix: str) -> Any:
-        del secret, suffix
-        self.calls += 1
-        raise AssertionError("Azure must not create credential files")
-
-
 class _InjectApi:
     def __init__(self) -> None:
         self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        del inject_id, authorisation_code
+        assert reference == ATTACHMENT.reference
+        return AZURE_PAYLOAD
 
     def execution_reception(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("reception", inject_id, data))
@@ -355,7 +346,8 @@ def _message(route: str, service: str, content: dict[str, object]) -> dict[str, 
             "inject_id": f"inject-{service}",
             "injector_contract_id": str(stable_contract_id(route)),
             "inject_content": content,
-        }
+        },
+        "attachments": ATTACHMENTS,
     }
 
 
@@ -365,6 +357,7 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
     service: str,
     azure_form: dict[str, object],
     azure_ocsf_record_factory: Any,
+    tmp_path: Path,
 ) -> None:
     """The full runtime uses one fake execution and preserves safe dynamic output."""
     from prowler.injector import ProwlerInjector
@@ -378,7 +371,7 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
     ]
     engine = _Engine(json.dumps(records).encode())
     engine_factory = _EngineFactory(engine)
-    leases = _NoLeaseFactory()
+    leases = TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     contract = _contract(route)
     contract._client_factory = ProwlerClientFactory(engine_factory, leases)
     helper = _Helper()
@@ -391,10 +384,10 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
     assert tuple(engine.requests[0].arguments) == (
         "azure",
         "--sp-env-auth",
-        "--subscription-ids",
-        "SUBSCRIPTION-CANARY",
+        "--subscription-id",
+        SUBSCRIPTION_ID,
         "--azure-region",
-        "AzureChinaCloud",
+        AZURE_ENVIRONMENT,
         "--services",
         service,
         "--output-directory",
@@ -429,13 +422,12 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
         "[PROWLER] Raw OCSF evidence (bounded preview)"
     )
     assert "excluded" not in callback["execution_message"][:raw_section_index]
-    assert str(azure_form["azure_subscription_id"]) in callback["execution_message"]
-    assert str(azure_form["azure_provider"]) in callback["execution_message"]
+    assert SUBSCRIPTION_ID in callback["execution_message"]
+    assert AZURE_ENVIRONMENT in callback["execution_message"]
     callback_excluded_canaries = (
-        azure_form["azure_tenant_id"],
-        azure_form["azure_client_id"],
-        azure_form["azure_client_secret"],
-        "FORM-CANARY",
+        TENANT_CANARY,
+        CLIENT_ID_CANARY,
+        CLIENT_SECRET_CANARY,
         "PROCESS-ARGV-CANARY",
         "PROCESS-ENV-NAME-CANARY",
         "PROCESS-ENV-VALUE-CANARY",
@@ -448,7 +440,7 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
     assert all(
         str(marker) not in json.dumps(callback) for marker in callback_excluded_canaries
     )
-    assert leases.calls == 0
+    assert list(tmp_path.iterdir()) == []
 
     logs = helper.injector_logger.events
     assert tuple((event.level, event.message) for event in logs) == (
@@ -456,6 +448,7 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -465,6 +458,7 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -486,21 +480,22 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == route
         assert event.metadata["provider"] == "azure"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    for event in logs[4:]:
         assert event.metadata is not None
-        assert event.metadata["azure_tenant_id_present"] is True
-        assert event.metadata["azure_client_id_present"] is True
-        assert event.metadata["azure_client_secret_present"] is True
-        assert event.metadata["azure_subscription_id"] == "SUBSCRIPTION-CANARY"
-        assert event.metadata["azure_provider"] == "AzureChinaCloud"
-    success_metadata = logs[5].metadata
+        assert event.metadata["credential_secret_type"] == "AZURE_SERVICE_PRINCIPAL"
+        assert event.metadata["azure_subscription_id"] == SUBSCRIPTION_ID
+        assert event.metadata["azure_provider"] == AZURE_ENVIRONMENT
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(engine.payload)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -520,7 +515,6 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
             service,
             {
                 **azure_form,
-                "azure_subscription_id": " ",
                 "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
             },
         )
@@ -580,10 +574,6 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
     )
     assert failure_metadata["issues"] == [
         {
-            "location": ["azure", "azure_subscription_id"],
-            "type": "value_error",
-        },
-        {
             "location": ["azure", "unrecognized_field"],
             "type": "extra_forbidden",
         },
@@ -602,12 +592,14 @@ def test_runtime_one_call_exact_service_argv_outputs_and_canaries(
 
 
 def test_existing_check_filter_argv_is_unchanged(
-    azure_form: dict[str, object], azure_ocsf_record_factory: Any
+    azure_form: dict[str, object], azure_ocsf_record_factory: Any, tmp_path: Path
 ) -> None:
     """The selector seam does not repurpose or remove CHK.004 check filtering."""
     engine = _Engine(json.dumps([azure_ocsf_record_factory("existing")]).encode())
-    factory = ProwlerClientFactory(_EngineFactory(engine), _NoLeaseFactory())
-    provider = _contract("azure").parse_input(azure_form)
+    factory = ProwlerClientFactory(
+        _EngineFactory(engine), TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
+    )
+    provider = _resolved_azure(_contract("azure"), azure_form)
 
     factory.run(
         ProwlerConfig(executable_path="/fake/prowler"),
@@ -626,14 +618,10 @@ def test_existing_check_filter_argv_is_unchanged(
 def test_azure_service_selector_rejects_aws_before_engine() -> None:
     """Provider/selector combinations are validated before any CLI call."""
     engine = _Engine(b"[]")
-    factory = ProwlerClientFactory(_EngineFactory(engine), _NoLeaseFactory())
-    provider = AwsProviderInput(
-        provider="aws",
-        aws_access_key_id="access",
-        aws_secret_access_key="secret",
-        aws_account_id="123456789012",
-        aws_region="eu-west-1",
+    factory = ProwlerClientFactory(
+        _EngineFactory(engine), TemporaryCredentialLeaseFactory()
     )
+    provider = parsed_input("aws")
 
     with pytest.raises(ValueError, match="Azure service selector"):
         factory.run(ProwlerConfig(), provider, service_selector=cast(Any, "storage"))

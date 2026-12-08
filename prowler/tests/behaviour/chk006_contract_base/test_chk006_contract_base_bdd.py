@@ -7,29 +7,23 @@ import inspect
 import json
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
-from pydantic import SecretStr, ValidationError
-from pyoaev.contracts.contract_config import (
-    ContractText,  # type: ignore[import-untyped]
-)
 
 from prowler._core.cli_engine import (
     CommandResult,
     ExecutionSpecification,
     OutputSpecification,
 )
-from prowler._core.prowler_client.provider_adapter import ProviderInvocationAdapter
 from prowler.contracts import CREDENTIAL_REFERENCE_KEY
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import (
-    PROVIDER_INPUT_ADAPTER,
     AwsProviderInput,
     AzureProviderInput,
     GcpProviderInput,
     KubernetesProviderInput,
 )
+from tests.support import ATTACHMENT
 
 
 def _subject() -> Any:
@@ -40,55 +34,15 @@ def _subject() -> Any:
 
 
 PROVIDER_CASES = {
-    "aws": (
-        AwsProviderInput,
-        {
-            "aws_access_key_id": "AKIA_TEST_PLACEHOLDER",
-            "aws_secret_access_key": "aws-secret-placeholder",
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-        },
-    ),
-    "azure": (
-        AzureProviderInput,
-        {
-            "azure_tenant_id": "tenant-placeholder",
-            "azure_client_id": "client-placeholder",
-            "azure_client_secret": "azure-secret-placeholder",
-            "azure_subscription_id": "subscription-placeholder",
-            "azure_provider": "AzureCloud",
-        },
-    ),
-    "gcp": (
-        GcpProviderInput,
-        {
-            "gcp_service_account_json": (
-                '{"type":"service_account","private_key":"placeholder"}'
-            ),
-            "gcp_project_id": "project-placeholder",
-        },
-    ),
-    "kubernetes": (
-        KubernetesProviderInput,
-        {
-            "kubernetes_kubeconfig": "apiVersion: v1\nkind: Config\n",
-            "kubernetes_context": "context-placeholder",
-        },
-    ),
+    "aws": AwsProviderInput,
+    "azure": AzureProviderInput,
+    "gcp": GcpProviderInput,
+    "kubernetes": KubernetesProviderInput,
 }
 
-AWS_CREDENTIAL_TEXT_KEYS = (
-    "aws_access_key_id",
-    "aws_secret_access_key",
-    "aws_account_id",
-    "aws_region",
-    "aws_endpoint_url",
-    "aws_session_token",
-)
-AWS_FIELD_KEYS = (
-    CREDENTIAL_REFERENCE_KEY,
-    *AWS_CREDENTIAL_TEXT_KEYS,
-)
+# The form carries the credential picker only: the credential and everything it
+# provides are resolved from the credential reference.
+AWS_FIELD_KEYS = (CREDENTIAL_REFERENCE_KEY,)
 
 
 def _contract_class(provider: str, **overrides: Any) -> type[Any]:
@@ -142,142 +96,51 @@ def test_minimal_subclass_builds_provider_specific_openaev_contract() -> None:
     assert contract.external_id == "CHK.006.TEST"
     fields = {item.key: item for item in contract.fields}
     assert tuple(fields) == AWS_FIELD_KEYS
-    assert "plaintext" in fields["aws_secret_access_key"].label.lower()
-    assert "plaintext" in fields["aws_session_token"].label.lower()
-    assert all(fields[key].defaultValue == "" for key in AWS_CREDENTIAL_TEXT_KEYS)
-    assert type(fields["aws_endpoint_url"]) is ContractText
-    assert fields["aws_endpoint_url"].label == "AWS endpoint URL (optional)"
-    assert fields["aws_endpoint_url"].mandatory is False
-    assert fields["aws_session_token"].mandatory is False
-    # The credential picker is never required by the form, nor conditional.
-    assert fields[CREDENTIAL_REFERENCE_KEY].mandatory is False
+    # The credential picker is the only field: always required, never conditional.
+    assert fields[CREDENTIAL_REFERENCE_KEY].mandatory is True
     assert fields[CREDENTIAL_REFERENCE_KEY].visibleConditionFields == []
     assert fields[CREDENTIAL_REFERENCE_KEY].mandatoryConditionFields == []
-    # No credential carries the account: it stays mandatory on its own.
-    assert fields["aws_account_id"].mandatory is True
-    assert fields["aws_account_id"].visibleConditionFields == []
-    # The fields a credential provides are shown with the picker, not required.
-    assert all(
-        fields[key].mandatory is False
-        and fields[key].visibleConditionFields == []
-        and fields[key].mandatoryConditionFields == []
-        for key in ("aws_access_key_id", "aws_secret_access_key", "aws_region")
-    )
 
 
 @pytest.mark.parametrize("provider", tuple(PROVIDER_CASES))
 def test_provider_input_is_converted_immediately_to_strict_model(provider: str) -> None:
-    """Each provider's raw form data enters the exact CHK.002 model."""
-    expected_type, raw = PROVIDER_CASES[provider]
+    """Each provider's form data enters the exact CHK.002 model."""
+    parsed = _contract_class(provider)().parse_input(
+        {CREDENTIAL_REFERENCE_KEY: "ignored"}, credential_attachment=ATTACHMENT
+    )
 
-    parsed = _contract_class(provider)().parse_input(dict(raw))
-
-    assert type(parsed) is expected_type
-    secret_fields = {
-        "aws": ("aws_secret_access_key",),
-        "azure": ("azure_client_secret",),
-        "gcp": ("gcp_service_account_json",),
-        "kubernetes": ("kubernetes_kubeconfig",),
-    }[provider]
-    assert all(isinstance(getattr(parsed, key), SecretStr) for key in secret_fields)
+    assert type(parsed) is PROVIDER_CASES[provider]
+    assert parsed.credential_attachment == ATTACHMENT
 
 
-def test_aws_endpoint_url_is_validated_by_strict_provider_model() -> None:
-    """The contract parser preserves valid endpoints and rejects invalid ones."""
+def test_input_without_a_credential_reference_is_rejected() -> None:
+    """The credential reference is the only source of the provider access."""
     subject = _subject()
-    endpoint_url = "https://localhost.localstack.cloud:4566"
-    raw = {**PROVIDER_CASES["aws"][1], "aws_endpoint_url": endpoint_url}
-
-    parsed = _contract_class("aws")().parse_input(raw)
-
-    assert type(parsed) is AwsProviderInput
-    assert parsed.aws_endpoint_url == endpoint_url
 
     with pytest.raises(subject.ContractInputError) as raised:
-        _contract_class("aws")().parse_input(
-            {**raw, "aws_endpoint_url": "ftp://invalid.example"}
-        )
+        _contract_class("aws")().parse_input({}, credential_attachment=None)
 
-    assert any(
-        issue.location[-1] == "aws_endpoint_url" for issue in raised.value.issues
-    )
-
-
-@pytest.mark.parametrize(
-    ("empty_controls", "omitted_environment"),
-    (
-        ({"aws_session_token": ""}, {"AWS_SESSION_TOKEN"}),
-        ({"aws_endpoint_url": ""}, {"AWS_ENDPOINT_URL"}),
-        (
-            {"aws_session_token": "", "aws_endpoint_url": ""},
-            {"AWS_SESSION_TOKEN", "AWS_ENDPOINT_URL"},
-        ),
-    ),
-)
-def test_empty_optional_aws_form_controls_are_omitted_without_mutation(
-    empty_controls: dict[str, str], omitted_environment: set[str]
-) -> None:
-    """Empty optional controls become absence without changing submitted form data."""
-    raw: dict[str, object] = {**PROVIDER_CASES["aws"][1], **empty_controls}
-    original = dict(raw)
-
-    parsed = _contract_class("aws")().parse_input(raw)
-    invocation = ProviderInvocationAdapter(Mock()).adapt(parsed)
-
-    if "aws_session_token" in empty_controls:
-        assert parsed.aws_session_token is None
-    if "aws_endpoint_url" in empty_controls:
-        assert parsed.aws_endpoint_url is None
-    assert omitted_environment.isdisjoint(dict(invocation.environment))
-    assert raw == original
-
-
-def test_empty_optional_aws_normalization_is_limited_to_form_boundary() -> None:
-    """Only exact empty optional form strings receive boundary normalization."""
-    subject = _subject()
-    base = dict(PROVIDER_CASES["aws"][1])
-
-    for field_name in ("aws_session_token", "aws_endpoint_url"):
-        with pytest.raises(ValidationError):
-            PROVIDER_INPUT_ADAPTER.validate_python(
-                {"provider": "aws", **base, field_name: ""}
-            )
-
-    invalid_values: tuple[tuple[str, object], ...] = (
-        ("aws_session_token", " \t "),
-        ("aws_session_token", 123),
-        ("aws_endpoint_url", " \t "),
-        ("aws_endpoint_url", "ftp://invalid.example"),
-        ("aws_endpoint_url", 4566),
-        ("aws_region", ""),
-    )
-    for field_name, value in invalid_values:
-        with pytest.raises(subject.ContractInputError):
-            _contract_class("aws")().parse_input({**base, field_name: value})
-
-    token = " token-with-spaces-preserved "  # noqa: S105 - validation fixture
-    endpoint = "https://localhost.localstack.cloud:4566/path"
-    parsed = _contract_class("aws")().parse_input(
-        {**base, "aws_session_token": token, "aws_endpoint_url": endpoint}
-    )
-    assert parsed.aws_session_token is not None
-    assert parsed.aws_session_token.get_secret_value() == token
-    assert parsed.aws_endpoint_url == endpoint
+    assert [(i.location, i.error_type) for i in raised.value.issues] == [
+        (("credential_reference",), "missing")
+    ]
 
 
 def test_invalid_input_error_contains_structure_but_not_raw_values() -> None:
     """Validation reports safe locations without rejected values."""
     subject = _subject()
     marker = "DO_NOT_ECHO_THIS_CREDENTIAL"
-    raw = {**PROVIDER_CASES["aws"][1], "aws_secret_access_key": marker}
-    raw["azure_client_secret"] = "cross-provider-placeholder"  # noqa: S105
+    raw = {
+        "aws_secret_access_key": marker,
+        "azure_client_secret": "cross-provider-placeholder",
+    }
 
     with pytest.raises(subject.ContractInputError) as raised:
-        _contract_class("aws")().parse_input(raw)
+        _contract_class("aws")().parse_input(raw, credential_attachment=ATTACHMENT)
 
     rendered = str(raised.value)
     details = repr(raised.value.issues)
     assert "azure_client_secret" in rendered
+    assert "aws_secret_access_key" in rendered
     assert marker not in rendered
     assert marker not in details
     assert "cross-provider-placeholder" not in rendered
@@ -289,7 +152,7 @@ def test_execution_preserves_exact_command_error_without_mapping() -> None:
     exact_error = RuntimeError("safe command failure")
     factory = _Factory(CommandResult(specification=_specification(), error=exact_error))
     instance = _contract_class("aws")(client_factory=factory)
-    provider = instance.parse_input(dict(PROVIDER_CASES["aws"][1]))
+    provider = instance.parse_input({}, credential_attachment=ATTACHMENT)
 
     outcome = instance.execute(ProwlerConfig(), provider)
 
@@ -311,7 +174,7 @@ def test_execution_maps_success_and_passes_route_filters_once(
     )
     factory = _Factory(result)
     instance = _contract_class("aws")(client_factory=factory)
-    provider = instance.parse_input(dict(PROVIDER_CASES["aws"][1]))
+    provider = instance.parse_input({}, credential_attachment=ATTACHMENT)
 
     outcome = instance.execute(ProwlerConfig(), provider)
 

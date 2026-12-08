@@ -11,7 +11,12 @@ from prowler.contracts import (
     ContractInputIssue,
     stable_contract_id,
 )
-from prowler.models.provider_inputs import AwsProviderInput
+from prowler.models.provider_inputs import (
+    AwsProviderInput,
+    AzureProviderInput,
+    GcpProviderInput,
+)
+from tests.support import ATTACHMENT
 
 _ROUTES = (
     ("aws/select-service", "aws", "prowler_service"),
@@ -22,6 +27,11 @@ _ROUTES = (
     ("gcp/select-compliance", "gcp", "prowler_compliance"),
 )
 _IDS = [route for route, _, _ in _ROUTES]
+_PROVIDER_MODELS = {
+    "aws": AwsProviderInput,
+    "azure": AzureProviderInput,
+    "gcp": GcpProviderInput,
+}
 
 
 def _contract(route: str) -> BaseProwlerContract:
@@ -36,50 +46,37 @@ def _first_choice(route: str) -> str:
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_valid_single_selection_parses_to_strict_provider_model(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert a valid selection parses to the exact strict provider model."""
     contract = _contract(route)
     value = _first_choice(route)
     fixed = _contract(provider)
-    expected = fixed.parse_input(dict(provider_forms[provider]))
+    expected = fixed.parse_input({}, credential_attachment=ATTACHMENT)
     for submitted in (value, [value]):
-        parsed = contract.parse_input({**provider_forms[provider], key: submitted})
-        assert type(parsed) is type(expected)
+        parsed = contract.parse_input(
+            {key: submitted}, credential_attachment=ATTACHMENT
+        )
+        assert type(parsed) is _PROVIDER_MODELS[provider]
         assert parsed == expected
 
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_empty_required_select_reports_select_missing(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert every empty wire shape for a required select reports missing."""
     contract = _contract(route)
-    cases = (
-        dict(provider_forms[provider]),
-        {**provider_forms[provider], key: []},
-        {**provider_forms[provider], key: None},
-        {**provider_forms[provider], key: ""},
-    )
+    cases = ({}, {key: []}, {key: None}, {key: ""})
     for form in cases:
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
-        assert excinfo.value.issues == (ContractInputIssue((key,), "select_missing"),)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (ContractInputIssue((key,), "select_missing"),)
 
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_multi_element_select_reports_select_multiple(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert multi-element selects report select_multiple."""
     contract = _contract(route)
@@ -90,17 +87,14 @@ def test_multi_element_select_reports_select_multiple(
         ["select-canary-a", "select-canary-b"],
     ):
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input({**provider_forms[provider], key: submitted})
+            contract.parse_input({key: submitted}, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (ContractInputIssue((key,), "select_multiple"),)
         assert "select-canary-a" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_unknown_single_value_reports_select_unknown_value(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert unknown single values report select_unknown_value."""
     contract = _contract(route)
@@ -122,7 +116,7 @@ def test_unknown_single_value_reports_select_unknown_value(
     )
     for submitted in cases:
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input({**provider_forms[provider], key: submitted})
+            contract.parse_input({key: submitted}, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (
             ContractInputIssue((key,), "select_unknown_value"),
         )
@@ -135,20 +129,13 @@ def test_unknown_single_value_reports_select_unknown_value(
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_provider_key_rejected_first_even_with_invalid_select(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert the provider key is rejected first with an invalid select."""
     contract = _contract(route)
-    form = {
-        **provider_forms[provider],
-        key: ["select-canary-bad"],
-        "provider": provider,
-    }
+    form = {key: ["select-canary-bad"], "provider": provider}
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue(("provider",), "extra_forbidden"),
     )
@@ -156,68 +143,50 @@ def test_provider_key_rejected_first_even_with_invalid_select(
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_select_issue_precedes_provider_model_issues(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
-    """Assert a select issue precedes provider-model issues."""
+    """Assert a select issue precedes provider-model and credential issues."""
     contract = _contract(route)
-    other = next(p for p in provider_forms if p != provider)
-    foreign_key = next(iter(provider_forms[other]))
-    form = {
-        **provider_forms[provider],
-        key: ["select-canary-bad"],
-        foreign_key: "select-canary-foreign",
-    }
-    with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
-    assert excinfo.value.issues == (ContractInputIssue((key,), "select_unknown_value"),)
-    assert "select-canary-foreign" not in str(excinfo.value)
+    form = {key: ["select-canary-bad"], "foreign_field": "select-canary-foreign"}
+    for attachment in (ATTACHMENT, None):
+        with pytest.raises(ContractInputError) as excinfo:
+            contract.parse_input(form, credential_attachment=attachment)
+        assert excinfo.value.issues == (
+            ContractInputIssue((key,), "select_unknown_value"),
+        )
+        assert "select-canary-foreign" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
 def test_unknown_extra_keys_keep_pydantic_structure(
-    route: str,
-    provider: str,
-    key: str,
-    provider_forms: dict[str, dict[str, str]],
+    route: str, provider: str, key: str
 ) -> None:
     """Assert unknown extra keys keep the pydantic-safe structure."""
     contract = _contract(route)
-    other = next(p for p in provider_forms if p != provider)
-    foreign_key = next(iter(provider_forms[other]))
     valid = _first_choice(route)
-    form = {
-        **provider_forms[provider],
-        key: [valid],
-        foreign_key: "select-canary-foreign",
-    }
     fixed = _contract(provider)
     with pytest.raises(ContractInputError) as fixed_error:
         fixed.parse_input(
-            {**provider_forms[provider], foreign_key: "select-canary-foreign"}
+            {"foreign_field": "select-canary-foreign"},
+            credential_attachment=ATTACHMENT,
         )
     with pytest.raises(ContractInputError) as selectable_error:
-        contract.parse_input(form)
+        contract.parse_input(
+            {key: [valid], "foreign_field": "select-canary-foreign"},
+            credential_attachment=ATTACHMENT,
+        )
     assert selectable_error.value.issues == fixed_error.value.issues
     assert "select-canary-foreign" not in str(selectable_error.value)
 
 
-def test_aws_empty_optional_normalization_unchanged(
-    provider_forms: dict[str, dict[str, str]],
+@pytest.mark.parametrize(("route", "provider", "key"), _ROUTES, ids=_IDS)
+def test_missing_credential_reference_is_reported(
+    route: str, provider: str, key: str
 ) -> None:
-    """Assert AWS empty-optional normalization is unchanged."""
-    aws_form = {
-        **provider_forms["aws"],
-        "aws_endpoint_url": "",
-        "aws_session_token": "",
-    }
-    fixed = _contract("aws")
-    expected = fixed.parse_input(dict(aws_form))
-    contract = _contract("aws/select-service")
-    parsed = contract.parse_input({**aws_form, "prowler_service": ["iam"]})
-    assert parsed == expected
-    assert isinstance(parsed, AwsProviderInput)
-    assert parsed.aws_endpoint_url is None
-    assert parsed.aws_session_token is None
+    """Assert a valid selection without a credential reference is rejected."""
+    contract = _contract(route)
+    with pytest.raises(ContractInputError) as excinfo:
+        contract.parse_input({key: [_first_choice(route)]}, credential_attachment=None)
+    assert excinfo.value.issues == (
+        ContractInputIssue(("credential_reference",), "missing"),
+    )

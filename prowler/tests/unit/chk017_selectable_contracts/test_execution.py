@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -21,7 +20,7 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-from prowler.models.provider_inputs import AzureProviderInput, GcpProviderInput
+from tests.support import ATTACHMENT, parsed_input
 
 
 def _specification() -> ExecutionSpecification:
@@ -107,7 +106,6 @@ def test_service_execution_one_call_and_mapping(
     route: str,
     provider: str,
     service: str,
-    provider_forms: dict[str, dict[str, str]],
 ) -> None:
     """Assert service execution performs one mapped seam call."""
     artifact = json.dumps(
@@ -123,7 +121,7 @@ def test_service_execution_one_call_and_mapping(
     contract = _contract(route)
     contract._client_factory = factory
     parsed = contract.parse_input(
-        {**provider_forms[provider], "prowler_service": [service]}
+        {"prowler_service": [service]}, credential_attachment=ATTACHMENT
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -157,7 +155,6 @@ def test_compliance_execution_one_call_and_mapping(
     route: str,
     provider: str,
     framework: str,
-    provider_forms: dict[str, dict[str, str]],
 ) -> None:
     """Assert compliance execution performs one mapped seam call."""
     artifact = json.dumps([_record("framework-check", provider)]).encode()
@@ -171,7 +168,7 @@ def test_compliance_execution_one_call_and_mapping(
     contract = _contract(route)
     contract._client_factory = factory
     parsed = contract.parse_input(
-        {**provider_forms[provider], "prowler_compliance": [framework]}
+        {"prowler_compliance": [framework]}, credential_attachment=ATTACHMENT
     )
     outcome = contract.execute(ProwlerConfig(), parsed)
 
@@ -189,63 +186,44 @@ def test_compliance_execution_one_call_and_mapping(
     assert outcome.raw_output_bytes == len(artifact)
 
 
-def test_execute_without_held_selection_raises_value_error(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
+def test_execute_without_held_selection_raises_value_error() -> None:
     """Assert executing without a held selection raises ValueError."""
     contract = _contract("aws/select-service")
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract._client_factory = factory
     with pytest.raises(ValueError):
         # Raw form dict on purpose: the guard must reject non-provider input.
-        contract.execute(ProwlerConfig(), provider_forms["aws"])  # type: ignore[arg-type]
+        contract.execute(ProwlerConfig(), {})  # type: ignore[arg-type]
     assert factory.calls == []
 
 
-def test_service_execution_rejects_wrong_provider(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
+def test_service_execution_rejects_wrong_provider() -> None:
     """Assert service execution rejects a non-matching provider input."""
     contract = _contract("aws/select-service")
     contract._client_factory = _ClientFactory(
         CommandResult(specification=_specification())
     )
-    contract.parse_input({**provider_forms["aws"], "prowler_service": ["iam"]})
-    wrong = AzureProviderInput(
-        provider="azure",
-        azure_tenant_id="t",
-        azure_client_id="c",
-        azure_client_secret=SecretStr("s"),
-        azure_subscription_id="sub",
-        azure_provider="AzureCloud",
-    )
+    contract.parse_input({"prowler_service": ["iam"]}, credential_attachment=ATTACHMENT)
+    wrong = parsed_input("azure")
     with pytest.raises(ValueError):
         contract.execute(ProwlerConfig(), wrong)
 
 
-def test_compliance_execution_rejects_wrong_provider(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
+def test_compliance_execution_rejects_wrong_provider() -> None:
     """Assert compliance execution rejects a non-matching provider input."""
     contract = _contract("azure/select-compliance")
     contract._client_factory = _ClientFactory(
         CommandResult(specification=_specification())
     )
     contract.parse_input(
-        {**provider_forms["azure"], "prowler_compliance": ["cis_3.0_azure"]}
+        {"prowler_compliance": ["cis_3.0_azure"]}, credential_attachment=ATTACHMENT
     )
-    wrong = GcpProviderInput(
-        provider="gcp",
-        gcp_service_account_json=SecretStr('{"type": "service_account"}'),
-        gcp_project_id="project-id",
-    )
+    wrong = parsed_input("gcp")
     with pytest.raises(ValueError):
         contract.execute(ProwlerConfig(), wrong)
 
 
-def test_failed_run_preserves_error_and_empty_findings(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
+def test_failed_run_preserves_error_and_empty_findings() -> None:
     """Assert a failed run preserves the engine error and maps nothing."""
     engine_error = RuntimeError("engine-failure-canary")
     failed = CommandResult(
@@ -258,7 +236,7 @@ def test_failed_run_preserves_error_and_empty_findings(
     selectable = _contract("aws/select-service")
     selectable._client_factory = _ClientFactory(failed)
     parsed = selectable.parse_input(
-        {**provider_forms["aws"], "prowler_service": ["iam"]}
+        {"prowler_service": ["iam"]}, credential_attachment=ATTACHMENT
     )
     outcome = selectable.execute(ProwlerConfig(), parsed)
     assert outcome.error is engine_error
@@ -266,7 +244,7 @@ def test_failed_run_preserves_error_and_empty_findings(
 
     fixed = _contract("aws/iam")
     fixed._client_factory = _ClientFactory(failed)
-    fixed_parsed = fixed.parse_input(dict(provider_forms["aws"]))
+    fixed_parsed = fixed.parse_input({}, credential_attachment=ATTACHMENT)
     fixed_outcome = fixed.execute(ProwlerConfig(), fixed_parsed)
     assert fixed_outcome.error is engine_error
     assert fixed_outcome.findings == ()

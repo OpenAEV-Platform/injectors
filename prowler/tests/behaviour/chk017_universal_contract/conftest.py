@@ -5,30 +5,6 @@ from typing import Any
 
 import pytest
 
-PROVIDER_FORMS: dict[str, dict[str, str]] = {
-    "aws": {
-        "aws_access_key_id": "AKIAEXAMPLEKEYID",
-        "aws_secret_access_key": "example-secret",
-        "aws_account_id": "123456789012",
-        "aws_region": "eu-west-1",
-    },
-    "azure": {
-        "azure_tenant_id": "tenant-id",
-        "azure_client_id": "client-id",
-        "azure_client_secret": "client-secret",
-        "azure_subscription_id": "subscription-id",
-        "azure_provider": "AzureCloud",
-    },
-    "gcp": {
-        "gcp_service_account_json": '{"type": "service_account"}',
-        "gcp_project_id": "project-id",
-    },
-    "kubernetes": {
-        "kubernetes_kubeconfig": "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: kubeconfig-canary\n",
-        "kubernetes_context": "context-canary",
-    },
-}
-
 
 def _ocsf_record(title: str, provider: str, status_code: str) -> dict[str, Any]:
     """Build one minimal valid CHK.005 source record."""

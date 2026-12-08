@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import SecretStr
 from pyoaev.credential import MaterializedCredential, ResolvedSecret
 
 from prowler._core.cli_engine import CommandResult, ValidatedCommandRequest
@@ -30,14 +29,6 @@ class CredentialResourcePort(Protocol):
         """Idempotently remove the owned credential resources."""
 
 
-class CredentialLeasePort(CredentialResourcePort, Protocol):
-    """Own the lifecycle of one temporary credential file."""
-
-    @property
-    def path(self) -> Path:
-        """Return the temporary credential path."""
-
-
 class MaterializedCredentialLeasePort(CredentialResourcePort, Protocol):
     """Own the environment and files materialized from a resolved secret."""
 
@@ -48,9 +39,6 @@ class MaterializedCredentialLeasePort(CredentialResourcePort, Protocol):
 
 class CredentialLeaseFactoryPort(Protocol):
     """Materialize one secret as a cross-platform temporary lease."""
-
-    def create(self, content: SecretStr, *, suffix: str) -> CredentialLeasePort:
-        """Return a newly materialized credential lease."""
 
     def materialize(
         self, resolved_secret: ResolvedSecret, *, reference: str | None = None

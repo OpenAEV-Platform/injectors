@@ -9,6 +9,15 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from pyoaev.credential import (
+    AwsAccessKeySecret,
+    CredentialErrorCode,
+    CredentialResolutionError,
+    MaterializedCredential,
+    SecretType,
+    UnsupportedSecretTypeError,
+    UsernamePasswordSecret,
+)
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -16,6 +25,8 @@ from prowler._core.cli_engine import (
     OutputSpecification,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
+from prowler.models.provider_inputs import AwsProviderInput
+from tests.support import ATTACHMENT
 
 from .conftest import RecordingEngine, RecordingEngineFactory
 
@@ -128,19 +139,31 @@ def test_check_filters_are_separate_ordered_tokens(
         (
             "AWS",
             ("aws", "--region", "eu-west-1"),
-            {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"},
+            {
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+                "AWS_REGION",
+                "AWS_DEFAULT_REGION",
+            },
         ),
         (
             "Azure",
             (
                 "azure",
                 "--sp-env-auth",
-                "--subscription-ids",
+                "--subscription-id",
                 "subscription-id",
                 "--azure-region",
                 "AzureUSGovernment",
             ),
-            {"AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"},
+            {
+                "AZURE_TENANT_ID",
+                "AZURE_CLIENT_ID",
+                "AZURE_CLIENT_SECRET",
+                "AZURE_SUBSCRIPTION_ID",
+                "AZURE_AUTHORITY_HOST",
+            },
         ),
         (
             "GCP",
@@ -148,21 +171,15 @@ def test_check_filters_are_separate_ordered_tokens(
                 "gcp",
                 "--credentials-file",
                 "<temporary>",
-                "--project-ids",
+                "--project-id",
                 "project-id",
             ),
-            set(),
-        ),
-        (
-            "Kubernetes",
-            (
-                "kubernetes",
-                "--kubeconfig-file",
-                "<temporary>",
-                "--context",
-                "cluster-context",
-            ),
-            set(),
+            {
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+                "GOOGLE_PROJECT",
+                "GOOGLE_CLOUD_PROJECT",
+            },
         ),
     ],
 )
@@ -177,11 +194,7 @@ def test_provider_invocation_is_explicit_and_secret_safe(
 
     request = recording_engine.requests[0]
     arguments = tuple(
-        (
-            "<temporary>"
-            if index in {2} and provider_name in {"GCP", "Kubernetes"}
-            else item
-        )
+        "<temporary>" if index in {2} and provider_name == "GCP" else item
         for index, item in enumerate(request.arguments)
     )
     assert arguments[: len(expected_arguments)] == expected_arguments
@@ -191,15 +204,24 @@ def test_provider_invocation_is_explicit_and_secret_safe(
     rendered = repr(request.arguments)
     assert all(
         secret not in rendered
-        for secret in ("aws-secret", "azure-secret", "gcp-secret", "kube-secret")
+        for secret in ("aws-secret", "azure-secret", "gcp-secret")
     )
 
 
-def test_configured_aws_endpoint_is_a_plain_aws_only_environment_value(
-    recording_engine: RecordingEngine, provider_inputs: dict[str, Any]
+def test_aws_endpoint_of_the_credential_is_an_environment_value_only(
+    recording_engine: RecordingEngine,
 ) -> None:
     endpoint = "https://aws.internal.example:8443"
-    provider = provider_inputs["AWS"].model_copy(update={"aws_endpoint_url": endpoint})
+    provider = AwsProviderInput(
+        provider="aws", credential_attachment=ATTACHMENT
+    ).with_resolved_secret(
+        AwsAccessKeySecret(
+            aws_access_key_id="AKIA_TEST",
+            aws_secret_access_key="aws-secret",
+            aws_default_region="eu-west-1",
+            aws_endpoint_url=endpoint,
+        )
+    )
 
     _factory(recording_engine).run(_config(), provider)
 
@@ -207,10 +229,11 @@ def test_configured_aws_endpoint_is_a_plain_aws_only_environment_value(
     assert _environment(request) == {
         "AWS_ACCESS_KEY_ID": SecretStr("AKIA_TEST"),
         "AWS_SECRET_ACCESS_KEY": SecretStr("aws-secret"),
-        "AWS_SESSION_TOKEN": SecretStr("aws-session"),
-        "AWS_ENDPOINT_URL": endpoint,
+        "AWS_REGION": SecretStr("eu-west-1"),
+        "AWS_DEFAULT_REGION": SecretStr("eu-west-1"),
+        "AWS_ENDPOINT_URL": SecretStr(endpoint),
+        "AWS_ENDPOINT_URL_STS": SecretStr(endpoint),
     }
-    assert isinstance(_environment(request)["AWS_ENDPOINT_URL"], str)
     assert endpoint not in request.arguments
 
 
@@ -224,37 +247,52 @@ def test_unset_aws_endpoint_preserves_exact_aws_environment(
         "AWS_ACCESS_KEY_ID": SecretStr("AKIA_TEST"),
         "AWS_SECRET_ACCESS_KEY": SecretStr("aws-secret"),
         "AWS_SESSION_TOKEN": SecretStr("aws-session"),
+        "AWS_REGION": SecretStr("eu-west-1"),
+        "AWS_DEFAULT_REGION": SecretStr("eu-west-1"),
     }
     assert "AWS_ENDPOINT_URL" not in request.arguments
 
 
-def test_unset_aws_endpoint_ignores_ambient_value_without_session_token(
+def test_unset_aws_endpoint_ignores_ambient_value(
     monkeypatch: pytest.MonkeyPatch,
     recording_engine: RecordingEngine,
-    provider_inputs: dict[str, Any],
 ) -> None:
     monkeypatch.setenv("AWS_ENDPOINT_URL", "https://ambient.example.invalid")
-    provider = provider_inputs["AWS"].model_copy(update={"aws_session_token": None})
+    provider = AwsProviderInput(
+        provider="aws", credential_attachment=ATTACHMENT
+    ).with_resolved_secret(
+        AwsAccessKeySecret(
+            aws_access_key_id="AKIA_TEST",
+            aws_secret_access_key="aws-secret",
+            aws_default_region="eu-west-1",
+        )
+    )
 
     _factory(recording_engine).run(_config(), provider)
 
     request = recording_engine.requests[0]
-    assert _environment(request) == {
-        "AWS_ACCESS_KEY_ID": SecretStr("AKIA_TEST"),
-        "AWS_SECRET_ACCESS_KEY": SecretStr("aws-secret"),
-    }
+    assert "AWS_ENDPOINT_URL" not in _environment(request)
     assert "AWS_ENDPOINT_URL" not in request.arguments
 
 
-def test_kubernetes_uses_prowler_536_context_flag_not_stale_alias(
-    recording_engine: RecordingEngine, provider_inputs: dict[str, Any]
+def test_kubernetes_credential_is_incompatible_until_a_secret_carries_a_kubeconfig(
+    recording_engine: RecordingEngine,
+    provider_inputs: dict[str, Any],
+    tmp_path: Path,
 ) -> None:
-    _factory(recording_engine).run(_config(), provider_inputs["Kubernetes"])
+    factory = _api().ProwlerClientFactory(
+        engine_factory=RecordingEngineFactory(recording_engine),
+        credential_lease_factory=_api().TemporaryCredentialLeaseFactory(
+            temporary_root=tmp_path
+        ),
+    )
 
-    arguments = recording_engine.requests[0].arguments
-    assert "--context" in arguments
-    assert arguments[arguments.index("--context") + 1] == "cluster-context"
-    assert "--kube-context" not in arguments
+    with pytest.raises(CredentialResolutionError) as caught:
+        factory.run(_config(), provider_inputs["Kubernetes"])
+
+    assert caught.value.code == CredentialErrorCode.CREDENTIAL_INCOMPATIBLE
+    assert recording_engine.requests == []
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("filters", [("",), ("  ",), ("ok", "\t")])
@@ -310,12 +348,10 @@ def test_request_uses_exact_bounded_raw_execution_contract(
     )
 
 
-@pytest.mark.parametrize("provider_name", ["GCP", "Kubernetes"])
 @pytest.mark.parametrize("outcome", ["success", "result_error", "exception"])
 def test_temporary_credentials_are_private_unique_and_always_removed(
     recording_engine: RecordingEngine,
     provider_inputs: dict[str, Any],
-    provider_name: str,
     outcome: str,
 ) -> None:
     if outcome == "result_error":
@@ -325,19 +361,19 @@ def test_temporary_credentials_are_private_unique_and_always_removed(
     factory = _factory(recording_engine)
 
     try:
-        factory.run(_config(), provider_inputs[provider_name])
+        factory.run(_config(), provider_inputs["GCP"])
     except RuntimeError as error:
         assert "secret" not in repr(error)
 
     request = recording_engine.requests[0]
     path = Path(request.arguments[2])
-    assert recording_engine.observed_modes == [0o600]
-    assert recording_engine.observed_directory_modes == [0o700]
+    if os.name != "nt":
+        assert recording_engine.observed_modes == [0o600]
+        assert recording_engine.observed_directory_modes == [0o700]
     assert recording_engine.observed_contents
     assert not path.exists()
     assert not path.parent.exists()
-    expected_suffix = ".json" if provider_name == "GCP" else ".yaml"
-    assert path.suffix == expected_suffix
+    assert path.suffix == ".json"
     assert recording_engine.observed_contents[0] not in repr(request.arguments)
 
 
@@ -354,86 +390,49 @@ def test_each_file_backed_run_uses_a_unique_private_directory(
     assert all(not path.parent.exists() for path in paths)
 
 
-def test_windows_lease_uses_temp_acl_without_posix_permission_claim(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    api = _api()
-    chmod_calls: list[tuple[object, object]] = []
-    monkeypatch.setattr(
-        os,
-        "chmod",
-        lambda path, mode: chmod_calls.append((path, mode)),
-    )
-    factory = api.TemporaryCredentialLeaseFactory(
-        platform_name="nt", temporary_root=tmp_path
-    )
-
-    lease = factory.create(SecretStr("credential"), suffix=".json")
-    try:
-        assert lease.path.read_text(encoding="utf-8") == "credential"
-        assert chmod_calls == []
-    finally:
-        lease.cleanup()
-
-
 def test_credential_file_is_closed_before_engine_execution(
     recording_engine: RecordingEngine, provider_inputs: dict[str, Any]
 ) -> None:
-    _factory(recording_engine).run(_config(), provider_inputs["Kubernetes"])
+    _factory(recording_engine).run(_config(), provider_inputs["GCP"])
 
     # Reading in RecordingEngine proves the writer released its handle before run().
-    assert recording_engine.observed_contents == [
-        "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: kube-secret\n"
-    ]
+    assert recording_engine.observed_contents == ['{"private_key":"gcp-secret"}']
 
 
-def test_credential_lease_cleanup_is_idempotent(tmp_path: Path) -> None:
-    factory_class = _api().TemporaryCredentialLeaseFactory
-    lease = factory_class(temporary_root=tmp_path).create(
-        SecretStr("credential"), suffix=".json"
-    )
-
-    lease.cleanup()
-    lease.cleanup()
-
-    assert not lease.path.exists()
-    assert not lease.directory.exists()
-
-
-def test_creation_write_failure_removes_partial_file_and_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_credential_lease_cleanup_is_idempotent(
+    provider_inputs: dict[str, Any], tmp_path: Path
 ) -> None:
-    factory_class = _api().TemporaryCredentialLeaseFactory
-    original_fdopen = os.fdopen
+    factory = _api().TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
+    lease = factory.materialize(provider_inputs["GCP"].resolved_secret)
+    files = list(lease.credential.files)
+    assert files and all(path.exists() for path in files)
 
-    class PartialWriteFailure:
-        def __init__(self, descriptor: int, *args: Any, **kwargs: Any) -> None:
-            self.wrapped = original_fdopen(descriptor, *args, **kwargs)
+    lease.cleanup()
+    lease.cleanup()
 
-        def __enter__(self) -> "PartialWriteFailure":
-            return self
+    assert all(not path.exists() for path in files)
+    assert list(tmp_path.iterdir()) == []
 
-        def write(self, content: str) -> None:
-            self.wrapped.write(content[:1])
-            self.wrapped.flush()
-            raise OSError("safe write failure")
 
-        def __exit__(self, *_args: Any) -> None:
-            self.wrapped.close()
+def test_unsupported_secret_leaves_no_partial_file_or_directory(
+    tmp_path: Path,
+) -> None:
+    factory = _api().TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
 
-    monkeypatch.setattr(os, "fdopen", PartialWriteFailure)
-
-    with pytest.raises(OSError, match="safe write failure"):
-        factory_class(temporary_root=tmp_path).create(
-            SecretStr("credential"), suffix=".json"
-        )
+    with pytest.raises(UnsupportedSecretTypeError):
+        factory.materialize(UsernamePasswordSecret(username="user", password="pw"))
 
     assert list(tmp_path.iterdir()) == []
 
 
 class _FailingCleanupLease:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, secret_type: SecretType) -> None:
         self.path = path
+        self.credential = MaterializedCredential(
+            secret_type=secret_type,
+            env={"GOOGLE_APPLICATION_CREDENTIALS": str(path)},
+            files=[path],
+        )
 
     def cleanup(self) -> None:
         raise OSError("cleanup failure without path")
@@ -443,11 +442,12 @@ class _FailingCleanupFactory:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def create(self, _content: SecretStr, *, suffix: str) -> _FailingCleanupLease:
-        assert suffix in {".json", ".yaml"}
+    def materialize(
+        self, resolved_secret: Any, *, reference: str | None = None
+    ) -> _FailingCleanupLease:
         self.path.parent.mkdir(exist_ok=True)
         self.path.write_text("non-secret fixture", encoding="utf-8")
-        return _FailingCleanupLease(self.path)
+        return _FailingCleanupLease(self.path, resolved_secret.secret_type)
 
 
 def test_cleanup_failure_after_success_raises_safe_cleanup_error(
@@ -479,16 +479,16 @@ def test_cleanup_failure_preserves_primary_exception_with_safe_note(
     recording_engine.raised = primary
     factory = api.ProwlerClientFactory(
         engine_factory=RecordingEngineFactory(recording_engine),
-        credential_lease_factory=_FailingCleanupFactory(tmp_path / "credential.yaml"),
+        credential_lease_factory=_FailingCleanupFactory(tmp_path / "credential.json"),
     )
 
     with pytest.raises(RuntimeError) as caught:
-        factory.run(_config(), provider_inputs["Kubernetes"])
+        factory.run(_config(), provider_inputs["GCP"])
 
     assert caught.value is primary
     assert caught.value.__notes__ == ["temporary credential cleanup also failed"]
-    assert "credential.yaml" not in repr(caught.value)
-    assert "kube-secret" not in repr(caught.value)
+    assert "credential.json" not in repr(caught.value)
+    assert "gcp-secret" not in repr(caught.value)
 
 
 @pytest.mark.parametrize("terminal", ["success", "invalid_filter", "engine_error"])

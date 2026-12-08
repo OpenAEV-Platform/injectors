@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import CredentialErrorCode, CredentialResolutionError
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -33,6 +34,8 @@ from prowler.models.configs.config_loader import (
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
 from prowler.models.findings import OpenAevFinding
 
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE, resolved_secret
+
 from .conftest import RecordingLogger
 
 _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
@@ -43,6 +46,22 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
+
+_ATTACHMENTS = {
+    "credential_references": [REFERENCE],
+    "authorisation_code": AUTHORISATION_CODE,
+}
+# No secret type carries a kubeconfig yet: the injector resolves whichever
+# credential the picker references, and the Prowler client then rejects it.
+_RESOLVED_PAYLOAD = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": "CANARY-ACCESS-KEY",
+        "aws_secret_access_key": "CANARY-SECRET-KEY",
+        "aws_default_region": "eu-west-1",
+    },
+}
 
 
 def _contract() -> Any:
@@ -137,8 +156,6 @@ def test_default_registration_identity_fields_and_outputs() -> None:
     content = json.loads(serialized[3]["contract_content"])
     assert content["external_id"] == "prowler:kubernetes"
     assert tuple(field["key"] for field in content["fields"]) == (
-        "kubernetes_kubeconfig",
-        "kubernetes_context",
         CREDENTIAL_REFERENCE_KEY,
     )
     assert tuple(output["field"] for output in content["outputs"]) == (
@@ -154,16 +171,32 @@ def test_default_registration_identity_fields_and_outputs() -> None:
         "kubernetes_context",
     ),
 )
-def test_structurally_blank_input_is_rejected_before_dispatch(
+def test_credential_fields_are_rejected_before_dispatch(
     kubernetes_form: dict[str, object], field_name: str
 ) -> None:
-    """Inherited Kubernetes validation remains structural, local, and pre-dispatch."""
+    """The kubeconfig and the context are never form values."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract()
     contract._client_factory = factory
 
     with pytest.raises(ValueError):
-        contract.parse_input({**kubernetes_form, field_name: " \t"})
+        contract.parse_input(
+            {**kubernetes_form, field_name: "value"}, credential_attachment=ATTACHMENT
+        )
+
+    assert factory.calls == []
+
+
+def test_input_without_a_credential_reference_is_rejected_before_dispatch(
+    kubernetes_form: dict[str, object],
+) -> None:
+    """A Kubernetes inject needs a credential reference to run at all."""
+    factory = _ClientFactory(CommandResult(specification=_specification()))
+    contract = _contract()
+    contract._client_factory = factory
+
+    with pytest.raises(ValueError):
+        contract.parse_input(kubernetes_form, credential_attachment=None)
 
     assert factory.calls == []
 
@@ -183,7 +216,10 @@ def test_valid_request_invokes_client_once_without_narrowing(
     contract = _contract()
     contract._client_factory = factory
 
-    outcome = contract.execute(ProwlerConfig(), contract.parse_input(kubernetes_form))
+    outcome = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(kubernetes_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2] == ()
@@ -195,32 +231,11 @@ def test_valid_request_invokes_client_once_without_narrowing(
 
 @dataclass
 class _Engine:
-    payload: bytes
-    outcome: str
     requests: list[ValidatedCommandRequest] = field(default_factory=list)
-    credential_paths: list[Path] = field(default_factory=list)
 
     def run(self, request: ValidatedCommandRequest) -> CommandResult:
         self.requests.append(request)
-        credential_path = Path(request.arguments[2])
-        self.credential_paths.append(credential_path)
-        assert (
-            credential_path.read_text(encoding="utf-8")
-            == "apiVersion: v1\nkind: Config\n# FORM-CANARY\nusers:\n- name: u\n  user:\n    token: KUBECONFIG-CANARY\n"
-        )
-        if self.outcome == "raise":
-            raise RuntimeError("fake engine failure")
-        if self.outcome == "success":
-            arguments = tuple(request.arguments)
-            output_directory = Path(
-                arguments[arguments.index("--output-directory") + 1]
-            )
-            (output_directory / OUTPUT_ARTIFACT_FILENAME).write_bytes(self.payload)
-        return CommandResult(
-            specification=ExecutionSpecification.from_request(request),
-            return_code=0 if self.outcome == "success" else 2,
-            stdout=b"\x1b[32mconsole output is not OCSF JSON\x1b[0m",
-        )
+        raise AssertionError("an incompatible credential must not start Prowler")
 
 
 @dataclass
@@ -233,68 +248,25 @@ class _EngineFactory:
         return self.engine
 
 
-@pytest.mark.parametrize("engine_outcome", ("success", "failure", "raise"))
-def test_fake_engine_proves_exact_kubernetes_subprocess_arguments(
-    kubernetes_form: dict[str, object],
-    kubernetes_ocsf_record_factory: Any,
-    tmp_path: Path,
-    engine_outcome: str,
+def test_resolved_credential_without_a_kubeconfig_never_starts_prowler(
+    kubernetes_form: dict[str, object], tmp_path: Path
 ) -> None:
-    """Exact full-scope argv uses and always removes one closed kubeconfig lease."""
-    engine = _Engine(
-        json.dumps([kubernetes_ocsf_record_factory("argv")]).encode(),
-        engine_outcome,
-    )
+    """No secret type carries a kubeconfig: the run ends before any subprocess."""
+    engine = _Engine()
     engine_factory = _EngineFactory(engine)
-    leases = TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     contract = _contract()
-    contract._client_factory = ProwlerClientFactory(engine_factory, leases)
-
-    if engine_outcome == "raise":
-        with pytest.raises(RuntimeError, match="fake engine failure"):
-            contract.execute(
-                ProwlerConfig(executable_path="/fake/prowler"),
-                contract.parse_input(kubernetes_form),
-            )
-    else:
-        contract.execute(
-            ProwlerConfig(executable_path="/fake/prowler"),
-            contract.parse_input(kubernetes_form),
-        )
-
-    assert engine_factory.calls == 1
-    assert len(engine.requests) == 1
-    request = engine.requests[0]
-    assert tuple(request.arguments) == (
-        "kubernetes",
-        "--kubeconfig-file",
-        str(engine.credential_paths[0]),
-        "--context",
-        "CONTEXT-CANARY",
-        "--severity",
-        "critical",
-        "high",
-        "medium",
-        "low",
-        "informational",
-        "--output-directory",
-        request.arguments[request.arguments.index("--output-directory") + 1],
-        "--output-filename",
-        "findings",
-        "-z",
-        "-b",
-        "--no-color",
-        "-M",
-        "json-ocsf",
+    contract._client_factory = ProwlerClientFactory(
+        engine_factory, TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     )
-    assert request.environment == ()
-    assert not {"-c", "--service", "--services", "--compliance"}.intersection(
-        request.arguments
-    )
-    assert len(engine.credential_paths) == 1
-    assert engine.credential_paths[0].suffix == ".yaml"
-    assert not engine.credential_paths[0].exists()
-    assert not engine.credential_paths[0].parent.exists()
+    provider = contract.parse_input(
+        kubernetes_form, credential_attachment=ATTACHMENT
+    ).with_resolved_secret(resolved_secret("aws"))
+
+    with pytest.raises(CredentialResolutionError) as caught:
+        contract.execute(ProwlerConfig(executable_path="/fake/prowler"), provider)
+
+    assert caught.value.code == CredentialErrorCode.CREDENTIAL_INCOMPATIBLE
+    assert engine.requests == []
     assert list(tmp_path.iterdir()) == []
 
 
@@ -321,7 +293,8 @@ def test_mapping_filters_normalizes_preserves_order_and_projects_outputs(
     contract._client_factory = factory
 
     findings = contract.execute(
-        ProwlerConfig(), contract.parse_input(kubernetes_form)
+        ProwlerConfig(),
+        contract.parse_input(kubernetes_form, credential_attachment=ATTACHMENT),
     ).findings
     payload = contract.output_payload(findings)
 
@@ -358,6 +331,12 @@ class _InjectApi:
     def execution_callback(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("callback", inject_id, data))
 
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        self.events.append(("resolution", inject_id, {"reference": reference}))
+        return _RESOLVED_PAYLOAD
+
 
 class _Helper:
     def __init__(self) -> None:
@@ -366,13 +345,16 @@ class _Helper:
         self.injector_logger = RecordingLogger()
 
 
-def _message(identifier: str, content: dict[str, object]) -> dict[str, object]:
+def _message(
+    identifier: str, content: dict[str, object], *, attachments: object = _ATTACHMENTS
+) -> dict[str, object]:
     return {
         "injection": {
             "inject_id": "inject-chk010",
             "injector_contract_id": identifier,
             "inject_content": content,
-        }
+        },
+        "attachments": attachments,
     }
 
 
@@ -383,9 +365,9 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     from prowler.injector import ProwlerInjector
 
     callback_sensitive_canaries = (
-        "KUBECONFIG-CANARY\nFORM-CANARY",
-        "KUBECONFIG-CANARY",
-        "FORM-CANARY",
+        "CANARY-ACCESS-KEY",
+        "CANARY-SECRET-KEY",
+        AUTHORISATION_CODE,
         "ARGV-CANARY",
         "ENV-NAME-CANARY",
         "ENV-VALUE-CANARY",
@@ -429,8 +411,12 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     injector.process_message(_message(identifier, kubernetes_form))
 
     events = helper.api.inject.events
-    assert tuple(event[0] for event in events) == ("reception", "callback")
-    callback = events[1][2]
+    assert tuple(event[0] for event in events) == (
+        "reception",
+        "resolution",
+        "callback",
+    )
+    callback = events[2][2]
     assert callback["execution_status"] == "SUCCESS"
     structured = json.loads(callback["execution_output_structured"])
     mapped_names = tuple(json.loads(item)["value"] for item in structured["findings"])
@@ -462,6 +448,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -471,6 +458,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -491,18 +479,22 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == "kubernetes"
         assert event.metadata["provider"] == "kubernetes"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    assert validated["credential_reference"] == REFERENCE
+    for event in logs[4:]:
         assert event.metadata is not None
-        assert event.metadata["kubernetes_context"] == "CONTEXT-CANARY"
-        assert event.metadata["kubernetes_credentials_present"] is True
-    success_metadata = logs[5].metadata
+        assert event.metadata["credential_secret_type"] == "AWS_ACCESS_KEY"
+        assert "kubernetes_context" not in event.metadata
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(artifact)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -517,11 +509,8 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     invalid_injector.process_message(
         _message(
             identifier,
-            {
-                **kubernetes_form,
-                "kubernetes_context": " ",
-                "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
-            },
+            {**kubernetes_form, "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY"},
+            attachments=None,
         )
     )
     invalid_callback = invalid_helper.api.inject.events[1][2]
@@ -571,20 +560,10 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     assert failure_metadata["stage"] == "input_validation"
     assert failure_metadata["failure_kind"] == "invalid_input"
     assert failure_metadata["failure_summary"] == "The assessment input was invalid."
-    assert failure_metadata["operator_guidance"] == (
-        "Correct the listed assessment fields and retry."
+    assert failure_metadata["operator_guidance"] == "Credential is required."
+    assert {"location": ["credential_reference"], "type": "missing"} in (
+        failure_metadata["issues"]
     )
-    assert failure_metadata["issues"] == [
-        {
-            "location": ["kubernetes", "kubernetes_context"],
-            "type": "value_error",
-        },
-        {
-            "location": ["kubernetes", "unrecognized_field"],
-            "type": "extra_forbidden",
-        },
-    ]
-    assert failure_metadata["issues_truncated"] is True
     assert invalid_logs[3].exc_info is False
     invalid_callback_metadata = invalid_logs[4].metadata
     assert invalid_callback_metadata is not None

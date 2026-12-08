@@ -1,19 +1,19 @@
 Feature: CHK.017 universal selectable contract
-  The universal contract picks one provider, shows only that provider's
-  fields, and optionally narrows to one service or one compliance route.
+  The universal contract picks one provider, asks for one credential, and
+  optionally narrows to one service or one compliance route.
 
-  Scenario: The form conditions every credential field on the provider select
+  Scenario: The form has one unconditioned credential picker
     Given the universal contract is serialized
-    Then it declares 20 fields in order: provider select, fifteen credential fields, three provider service selects, compliance select
+    Then it declares 6 fields in order: provider select, credential reference, three provider service selects, compliance select
     And the provider select is mandatory single-valued with default ["aws"] and the four provider choices
-    And every credential field is visible and (for the thirteen required ones) mandatory only when prowler_provider equals its own provider
+    And the credential reference is always visible and mandatory, with no credential type filter
     And each provider service select is visible only for its scalar provider and contains only that provider's routes plus "None (base scan)"
     And no Kubernetes service select exists
     And all four optional scope selects default to ["__none__"] and compliance remains global with fourteen routes plus none
     And outputs and manual flag are unchanged
 
   Scenario Outline: Empty scope selects run the provider base once
-    Given the universal contract with provider "<provider>" and valid credential fields
+    Given the universal contract with provider "<provider>" and a credential reference
     And neither scope select set
     When it is executed against the fake client seam
     Then the seam is called exactly once with no service selector, no compliance selector, and no check filters
@@ -27,43 +27,49 @@ Feature: CHK.017 universal selectable contract
       | kubernetes |
 
   Scenario: A service scope runs exactly that service once
-    Given the universal contract with provider "aws" and valid AWS fields
+    Given the universal contract with provider "aws" and a credential reference
     And service scope "aws/s3"
     When it is executed against the fake client seam
     Then the seam is called exactly once with service selector "s3"
     And the safe request summary reports "service=aws/s3" and selected_provider "aws"
 
   Scenario: A compliance scope runs exactly that framework once
-    Given the universal contract with provider "kubernetes" and valid kubeconfig fields
+    Given the universal contract with provider "kubernetes" and a credential reference
     And compliance scope "cis/kubernetes"
     When it is executed against the fake client seam
     Then the seam is called exactly once with compliance selector "cis_1.12_kubernetes"
     And the safe request summary reports "compliance=cis/kubernetes" and selected_provider "kubernetes"
 
   Scenario: Setting both scope selects is rejected before any client call
-    Given the universal contract with provider "gcp" and valid GCP fields
+    Given the universal contract with provider "gcp" and a credential reference
     And both service scope "gcp/iam" and compliance scope "iso27001/gcp" set
     When the contract parses the form input
     Then a single contract input error reports the closed both-set conflict type at the two scope locations
     And no client seam is invoked and no submitted value appears in the error
 
   Scenario: Global compliance whose provider disagrees with the selected provider is rejected
-    Given the universal contract with provider "azure" and valid Azure fields
+    Given the universal contract with provider "azure" and a credential reference
     And compliance scope "mitre/aws"
     When the contract parses the form input
     Then a contract input error reports the closed provider-scope mismatch type at the compliance location
     And no client seam is invoked and no submitted value appears in the error
 
-  Scenario: Wrong-provider credential fields cannot satisfy the selected provider
+  Scenario: A foreign provider field is rejected like on the fixed contract
     Given the universal contract with provider "aws" selected
-    And the form carries valid azure fields but no aws fields
+    And the form carries an azure field
     When the contract parses the form input
-    Then it is rejected with the same safe structure as the fixed aws contract for the missing aws fields
-    And the azure fields are ignored without producing any issue
+    Then it is rejected with the same safe structure as the fixed aws contract
+    And no submitted value appears in the error and no client seam is invoked
+
+  Scenario: A missing credential reference is rejected before any client call
+    Given the universal contract with any provider selected
+    And no credential reference attached to the inject
+    When the contract parses the form input
+    Then a contract input error reports the credential reference location with the stable missing type
     And no client seam is invoked
 
   Scenario: A missing provider select is rejected before any client call
-    Given form input with valid aws credential fields but no provider select
+    Given form input with a credential reference but no provider select
     When the universal contract parses it
     Then a contract input error identifies the provider select location with the stable missing type
     And a "provider" key is still rejected as forbidden before any other check
@@ -75,7 +81,7 @@ Feature: CHK.017 universal selectable contract
     When its parsed provider input is executed
     Then the outcome preserves the error and returns no findings
     And the failure classification, trace, and callback behave as on the fixed gcp service route
-    And the failure trace reports the selected provider and scope but no submitted form values
+    And the failure trace reports the selected provider and scope but no credential authorisation code
 
   Scenario: The registry admits the full 32-contract catalog with stable identities
     Given the universal contract registered with the existing thirty-one

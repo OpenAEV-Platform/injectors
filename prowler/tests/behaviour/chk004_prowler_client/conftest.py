@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
+from pyoaev.credential import (
+    AwsAccessKeySecret,
+    AzureServicePrincipalSecret,
+    GcpServiceAccountSecret,
+)
 
 from prowler._core.cli_engine import CommandResult, ExecutionSpecification
 from prowler.models.provider_inputs import (
@@ -16,6 +20,7 @@ from prowler.models.provider_inputs import (
     GcpProviderInput,
     KubernetesProviderInput,
 )
+from tests.support import ATTACHMENT
 
 
 @dataclass
@@ -52,7 +57,7 @@ class RecordingEngine:
                     self.artifact_bytes
                 )
         paths = list(self.inspect_paths)
-        for flag in ("--credentials-file", "--kubeconfig-file"):
+        for flag in ("--credentials-file",):
             if flag in request.arguments:
                 paths.append(Path(request.arguments[request.arguments.index(flag) + 1]))
         for path in paths:
@@ -92,33 +97,47 @@ def recording_engine() -> RecordingEngine:
 
 @pytest.fixture
 def provider_inputs() -> dict[str, Any]:
+    """Return one input per provider, holding the credential it resolved to."""
     return {
         "AWS": AwsProviderInput(
-            provider="aws",
-            aws_access_key_id="AKIA_TEST",
-            aws_secret_access_key=SecretStr("aws-secret"),
-            aws_session_token=SecretStr("aws-session"),
-            aws_account_id="123456789012",
-            aws_region="eu-west-1",
+            provider="aws", credential_attachment=ATTACHMENT
+        ).with_resolved_secret(
+            AwsAccessKeySecret(
+                aws_access_key_id="AKIA_TEST",
+                aws_secret_access_key="aws-secret",
+                aws_session_token="aws-session",
+                aws_account_id="123456789012",
+                aws_default_region="eu-west-1",
+            )
         ),
         "Azure": AzureProviderInput(
-            provider="azure",
-            azure_tenant_id="tenant-id",
-            azure_client_id="client-id",
-            azure_client_secret=SecretStr("azure-secret"),
-            azure_subscription_id="subscription-id",
-            azure_provider="AzureUSGovernment",
+            provider="azure", credential_attachment=ATTACHMENT
+        ).with_resolved_secret(
+            AzureServicePrincipalSecret(
+                azure_environment="AzureUSGovernment",
+                azure_client_id="client-id",
+                azure_client_secret="azure-secret",
+                azure_tenant_id="tenant-id",
+                azure_subscription_id="subscription-id",
+            )
         ),
         "GCP": GcpProviderInput(
-            provider="gcp",
-            gcp_service_account_json=SecretStr('{"private_key":"gcp-secret"}'),
-            gcp_project_id="project-id",
+            provider="gcp", credential_attachment=ATTACHMENT
+        ).with_resolved_secret(
+            GcpServiceAccountSecret(
+                gcp_scope="googleapis.com",
+                gcp_private_key_json=b'{"private_key":"gcp-secret"}',
+                gcp_project_id="project-id",
+            )
         ),
+        # No secret type carries a kubeconfig: a Kubernetes credential can only
+        # be an incompatible one.
         "Kubernetes": KubernetesProviderInput(
-            provider="kubernetes",
-            kubernetes_kubeconfig=SecretStr(
-                "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: kube-secret\n"
-            ),
-            kubernetes_context="cluster-context",
+            provider="kubernetes", credential_attachment=ATTACHMENT
+        ).with_resolved_secret(
+            AwsAccessKeySecret(
+                aws_access_key_id="AKIA_TEST",
+                aws_secret_access_key="aws-secret",
+            )
         ),
     }

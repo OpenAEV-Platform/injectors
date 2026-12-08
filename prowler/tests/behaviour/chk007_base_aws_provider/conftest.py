@@ -60,15 +60,8 @@ class RecordingLogger:
 
 @pytest.fixture
 def aws_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only AWS form input."""
-    return {
-        "aws_access_key_id": "CANARY-ACCESS-KEY",
-        "aws_secret_access_key": "CANARY-SECRET-KEY",
-        "aws_account_id": "123456789012",
-        "aws_region": "eu-west-1",
-        "aws_endpoint_url": "https://aws.internal.example:8443",
-        "aws_session_token": "CANARY-SESSION-TOKEN",
-    }
+    """Return the AWS form: only the credential picker, which the platform strips."""
+    return {}
 
 
 @pytest.fixture

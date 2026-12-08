@@ -2,13 +2,13 @@
 
 # ruff: noqa: D101, D102, D103
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from pydantic import SecretStr
 
 import prowler._core.prowler_client.client as client_module
 from prowler._core.cli_engine import (
@@ -23,6 +23,7 @@ from prowler._core.prowler_client import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import AwsProviderInput
+from tests.support import ATTACHMENT, resolved_secret
 
 
 @dataclass
@@ -99,13 +100,7 @@ def _result() -> CommandResult:
 
 
 def _provider() -> AwsProviderInput:
-    return AwsProviderInput(
-        provider="aws",
-        aws_access_key_id="AKIA_TEST",
-        aws_secret_access_key=SecretStr("secret"),
-        aws_account_id="123456789012",
-        aws_region="eu-west-1",
-    )
+    return AwsProviderInput(provider="aws", credential_attachment=ATTACHMENT)
 
 
 def _client(
@@ -122,27 +117,32 @@ def _client(
 
 
 def test_credential_file_is_created_owner_only(tmp_path: Path) -> None:
-    lease = TemporaryCredentialLeaseFactory(temporary_root=tmp_path).create(
-        SecretStr("credential"), suffix=".json"
+    lease = TemporaryCredentialLeaseFactory(temporary_root=tmp_path).materialize(
+        resolved_secret("gcp")
     )
     try:
-        assert lease.path.stat().st_mode & 0o777 == 0o600
-        assert lease.directory.stat().st_mode & 0o777 == 0o700
-        assert lease.path.read_text(encoding="utf-8") == "credential"
+        (path,) = lease.credential.files
+        assert path.read_text(encoding="utf-8") == '{"type": "service_account"}'
+        assert lease.credential.env["GOOGLE_APPLICATION_CREDENTIALS"] == str(path)
+        if os.name != "nt":
+            assert path.stat().st_mode & 0o777 == 0o600
+            assert path.parent.stat().st_mode & 0o777 == 0o700
     finally:
         lease.cleanup()
 
 
 def test_cleanup_removes_file_and_directory_idempotently(tmp_path: Path) -> None:
-    lease = TemporaryCredentialLeaseFactory(temporary_root=tmp_path).create(
-        SecretStr("credential"), suffix=".yaml"
+    lease = TemporaryCredentialLeaseFactory(temporary_root=tmp_path).materialize(
+        resolved_secret("gcp")
     )
+    (path,) = lease.credential.files
+    assert path.exists()
 
     lease.cleanup()
     lease.cleanup()
 
-    assert not lease.path.exists()
-    assert not lease.directory.exists()
+    assert not path.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_lease_is_released_when_engine_succeeds() -> None:

@@ -6,7 +6,7 @@ import threading
 from collections.abc import Sequence
 
 import pytest
-from pydantic import SecretStr
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -23,7 +23,6 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-from prowler.models.provider_inputs import AzureProviderInput
 
 
 def _contract() -> BaseProwlerContract:
@@ -87,12 +86,15 @@ def test_selection_reset_at_parse_start(
     assert contract.safe_request_info(None)["filters"] == "unselected"
     assert contract.safe_request_info(None)["selected_provider"] == "unselected"
     parsed = contract.parse_input(
-        {**provider_forms["aws"], "prowler_provider": ["aws"]}
+        {**provider_forms["aws"], "prowler_provider": ["aws"]},
+        credential_attachment=ATTACHMENT,
     )
     assert contract.safe_request_info(parsed)["filters"] == "base"
     assert contract.safe_request_info(parsed)["selected_provider"] == "aws"
     with pytest.raises(ContractInputError):
-        contract.parse_input(dict(provider_forms["aws"]))
+        contract.parse_input(
+            dict(provider_forms["aws"]), credential_attachment=ATTACHMENT
+        )
     assert contract.safe_request_info(None)["filters"] == "unselected"
     assert contract.safe_request_info(None)["selected_provider"] == "unselected"
     assert contract.safe_request_info(parsed)["filters"] == "unselected"
@@ -102,7 +104,8 @@ def test_selection_reset_at_parse_start(
             **provider_forms["aws"],
             "prowler_provider": ["aws"],
             "prowler_service_aws": ["aws/s3"],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     assert contract.safe_request_info(second)["filters"] == "service=aws/s3"
     assert contract.safe_request_info(second)["selected_provider"] == "aws"
@@ -120,7 +123,8 @@ def test_failed_parse_never_exposes_prior_selection(
             **provider_forms["aws"],
             "prowler_provider": ["aws"],
             "prowler_service_aws": ["aws/s3"],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     assert contract.safe_request_info(parsed)["filters"] == "service=aws/s3"
     with pytest.raises(ContractInputError):
@@ -129,7 +133,8 @@ def test_failed_parse_never_exposes_prior_selection(
                 **provider_forms["aws"],
                 "prowler_provider": ["aws"],
                 "prowler_service_aws": ["scope-canary-bad"],
-            }
+            },
+            credential_attachment=ATTACHMENT,
         )
     assert contract.safe_request_info(parsed)["filters"] == "unselected"
     assert contract.safe_request_info(parsed)["selected_provider"] == "unselected"
@@ -155,11 +160,15 @@ def test_provider_key_rejection_clears_selection_before_early_return(
             **provider_forms["aws"],
             "prowler_provider": ["aws"],
             "prowler_service_aws": ["aws/s3"],
-        }
+        },
+        credential_attachment=ATTACHMENT,
     )
     assert contract.safe_request_info(parsed)["filters"] == "service=aws/s3"
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input({**provider_forms["aws"], "provider": "aws"})
+        contract.parse_input(
+            {**provider_forms["aws"], "provider": "aws"},
+            credential_attachment=ATTACHMENT,
+        )
     assert excinfo.value.issues == (
         ContractInputIssue(("provider",), "extra_forbidden"),
     )
@@ -180,7 +189,8 @@ def test_each_worker_thread_executes_its_own_selection(
 
     def _injection(provider: str, scope: dict[str, list[str]]) -> None:
         parsed = contract.parse_input(
-            {**forms[provider], "prowler_provider": [provider], **scope}
+            {**forms[provider], "prowler_provider": [provider], **scope},
+            credential_attachment=ATTACHMENT,
         )
         barrier.wait(timeout=5)
         contract.execute(ProwlerConfig(), parsed)
@@ -229,7 +239,8 @@ def test_failed_parse_in_one_thread_keeps_another_thread_run_intact(
                 **forms,
                 "prowler_provider": ["aws"],
                 "prowler_service_aws": ["aws/s3"],
-            }
+            },
+            credential_attachment=ATTACHMENT,
         )
         barrier.wait(timeout=5)
         try:
@@ -244,19 +255,13 @@ def test_failed_parse_in_one_thread_keeps_another_thread_run_intact(
                     **forms,
                     "prowler_provider": ["aws"],
                     "prowler_service_aws": ["scope-canary-bad"],
-                }
+                },
+                credential_attachment=ATTACHMENT,
             )
         except ContractInputError:
             pass
         barrier.wait(timeout=5)
-        provider = AzureProviderInput(
-            provider="azure",
-            azure_tenant_id="tenant-id",
-            azure_client_id="client-id",
-            azure_client_secret=SecretStr("client-secret"),
-            azure_subscription_id="subscription-id",
-            azure_provider="AzureCloud",
-        )
+        provider = parsed_input("azure")
         try:
             outcomes["broken"] = contract.execute(ProwlerConfig(), provider)
         except ValueError as error:
