@@ -325,6 +325,15 @@ class TestProcessMessage(unittest.TestCase):
                 ),
                 True,
             ),
+            # A reachable port that is not ready, with no exposure (hybrid
+            # group, P-256 CA), next to an unreachable one: still a verdict.
+            (
+                outcome(
+                    not_ready=["h.test:8443", *unreachable],
+                    unreachable=unreachable,
+                ),
+                True,
+            ),
             (outcome(not_checked=["h.test:443"]), False),
         ]
         for readiness, expected in cases:

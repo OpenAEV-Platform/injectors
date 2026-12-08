@@ -309,7 +309,12 @@ class AssetReadiness(TargetOutcome):
         handshake failed without an exposure."""
         if self.state == NOT_SCANNED:
             return False
-        return bool(self.vulnerable) or not (self.unreachable and not self.ready)
+        reached = [
+            endpoint
+            for endpoint in self.ready + self.not_ready
+            if endpoint not in self.unreachable
+        ]
+        return bool(self.vulnerable) or bool(reached)
 
     def describe(self) -> str:
         """E.g. 'web-01.example.com (asset web-01): post-quantum ready
