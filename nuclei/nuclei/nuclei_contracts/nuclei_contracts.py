@@ -121,6 +121,19 @@ class NucleiContracts:
                 ],
             ),
             Expectation(
+                expectation_type=ExpectationType.logging,
+                expectation_name="Logging",
+                expectation_description="",
+                expectation_score=100,
+                expectation_expectation_group=False,
+                expectation_is_predefined=True,
+                expectation_expected_security_platform_types=[
+                    SecurityPlatformType.XDR,
+                    SecurityPlatformType.SIEM,
+                    SecurityPlatformType.NDR,
+                ],
+            ),
+            Expectation(
                 expectation_type=ExpectationType.vulnerability,
                 expectation_name="Not vulnerable",
                 expectation_description="",

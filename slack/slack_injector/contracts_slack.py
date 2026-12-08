@@ -68,6 +68,14 @@ class SlackContracts:
                 expectation_expectation_group=False,
                 expectation_is_predefined=True,
             ),
+            Expectation(
+                expectation_type=ExpectationType.logging,
+                expectation_name="Logging",
+                expectation_description="",
+                expectation_score=100,
+                expectation_expectation_group=False,
+                expectation_is_predefined=True,
+            ),
         ]
         expectations = ContractExpectations(
             key="expectations",
