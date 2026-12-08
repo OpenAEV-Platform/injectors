@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
+from tests.support import ATTACHMENT, AUTHORISATION_CODE
 
 from prowler.models.configs.config_loader import ConfigLoader, ProwlerConfig
 from prowler.models.kubeconfig_safety import reject_unsafe_kubeconfig
-from tests.support import ATTACHMENT, AUTHORISATION_CODE
 
 PROVIDERS = ["aws", "azure", "gcp", "kubernetes"]
 

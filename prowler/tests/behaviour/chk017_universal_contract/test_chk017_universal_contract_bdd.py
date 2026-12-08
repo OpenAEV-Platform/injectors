@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support import ATTACHMENT, AUTHORISATION_CODE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -23,8 +24,6 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-
-from tests.support import ATTACHMENT, AUTHORISATION_CODE
 
 PROVIDER_KEY = "prowler_provider"
 SERVICE_KEYS = {

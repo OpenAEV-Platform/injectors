@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 from pyoaev.configuration import ConfigLoaderOAEV
 from pyoaev.credential import CredentialErrorCode, CredentialResolutionError
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE, resolved_secret
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -18,7 +19,6 @@ from prowler._core.cli_engine import (
     ValidatedCommandRequest,
 )
 from prowler._core.prowler_client import (
-    OUTPUT_ARTIFACT_FILENAME,
     ProwlerClientFactory,
 )
 from prowler._core.prowler_client.credentials import TemporaryCredentialLeaseFactory
@@ -33,8 +33,6 @@ from prowler.models.configs.config_loader import (
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
 from prowler.models.findings import OpenAevFinding
-
-from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE, resolved_secret
 
 from .conftest import RecordingLogger
 

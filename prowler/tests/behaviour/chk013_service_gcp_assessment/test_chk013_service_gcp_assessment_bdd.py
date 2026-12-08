@@ -15,6 +15,7 @@ from pyoaev.credential import (
     ResolvedSecret,
     parse_resolved_secret,
 )
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -37,7 +38,6 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from tests.support import ATTACHMENT, parsed_input
 
 from .conftest import (
     ATTACHMENTS,

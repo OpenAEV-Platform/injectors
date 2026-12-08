@@ -8,6 +8,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from tests.support import ATTACHMENT
+
 from prowler._core.cli_engine import (
     CommandResult,
     ExecutionSpecification,
@@ -15,7 +17,6 @@ from prowler._core.cli_engine import (
 )
 from prowler.contracts import BaseProwlerContract
 from prowler.models.configs.config_loader import ProwlerConfig
-from tests.support import ATTACHMENT
 
 
 def _specification() -> ExecutionSpecification:

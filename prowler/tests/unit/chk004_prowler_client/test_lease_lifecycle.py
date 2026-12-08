@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from tests.support import ATTACHMENT, resolved_secret
 
 import prowler._core.prowler_client.client as client_module
 from prowler._core.cli_engine import (
@@ -23,7 +24,6 @@ from prowler._core.prowler_client import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import AwsProviderInput
-from tests.support import ATTACHMENT, resolved_secret
 
 
 @dataclass

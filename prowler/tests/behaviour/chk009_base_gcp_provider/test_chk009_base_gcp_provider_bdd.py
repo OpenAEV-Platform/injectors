@@ -12,6 +12,7 @@ from uuid import UUID
 import pytest
 from pyoaev.configuration import ConfigLoaderOAEV
 from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -34,8 +35,6 @@ from prowler.models.configs.config_loader import (
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
 from prowler.models.findings import OpenAevFinding
-
-from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from .conftest import RecordingLogger
 

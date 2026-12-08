@@ -14,9 +14,9 @@ from pyoaev.credential import (  # type: ignore[import-untyped]
     ResolvedSecret,
     parse_resolved_secret,
 )
+from tests.support import ATTACHMENT
 
 from prowler._core.prowler_client import TemporaryCredentialLeaseFactory
-from tests.support import ATTACHMENT
 
 ATTACHMENTS = {
     "credential_references": [ATTACHMENT.reference],

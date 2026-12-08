@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, cast, get_args
 
 import pytest
+from tests.support import ATTACHMENT
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -34,8 +35,6 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-
-from tests.support import ATTACHMENT
 
 _PRE_EXISTING_25 = (
     "aws",

@@ -9,6 +9,16 @@ from typing import Any, cast, get_args
 
 import pytest
 from pyoaev.configuration import ConfigLoaderOAEV
+from tests.behaviour.compliance_support import (
+    ATTACHMENTS,
+    CANARIES,
+    PAYLOADS,
+    SAFE_CONTEXT,
+    TRACE_IDENTIFIERS,
+    TrackingLeaseFactory,
+    resolved_provider,
+)
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -26,16 +36,6 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from tests.behaviour.compliance_support import (
-    ATTACHMENTS,
-    CANARIES,
-    PAYLOADS,
-    SAFE_CONTEXT,
-    TRACE_IDENTIFIERS,
-    TrackingLeaseFactory,
-    resolved_provider,
-)
-from tests.support import ATTACHMENT, parsed_input
 
 from .conftest import RecordingLogger
 

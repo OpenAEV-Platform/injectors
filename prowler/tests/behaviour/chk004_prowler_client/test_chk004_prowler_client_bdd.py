@@ -18,6 +18,7 @@ from pyoaev.credential import (
     UnsupportedSecretTypeError,
     UsernamePasswordSecret,
 )
+from tests.support import ATTACHMENT
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -26,7 +27,6 @@ from prowler._core.cli_engine import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import AwsProviderInput
-from tests.support import ATTACHMENT
 
 from .conftest import RecordingEngine, RecordingEngineFactory
 

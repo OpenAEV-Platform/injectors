@@ -10,6 +10,7 @@ from pyoaev.contracts.contract_config import (
 )
 from pyoaev.contracts.contract_utils import ContractCardinality
 from pyoaev.credential.types import CredentialType
+from tests.support import ATTACHMENT
 
 from prowler.contracts.provider_fields import (
     CREDENTIAL_REFERENCE_KEY,
@@ -17,7 +18,6 @@ from prowler.contracts.provider_fields import (
     ProviderName,
     build_provider_fields,
 )
-from tests.support import ATTACHMENT
 
 PROVIDERS: tuple[ProviderName, ...] = ("aws", "azure", "gcp", "kubernetes")
 
