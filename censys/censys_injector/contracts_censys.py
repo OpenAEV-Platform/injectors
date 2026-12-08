@@ -79,13 +79,7 @@ class CensysContracts:
             isFindingCompatible=True,
             labels=["censys", "host"],
         )
-        output_ports = ContractOutputElement(
-            type=ContractOutputType.Port,
-            field="ports",
-            isMultiple=True,
-            isFindingCompatible=True,
-            labels=["censys", "port"],
-        )
+        output_ports = CensysContracts.ports_scan_output(["censys", "port"])
         output_certificates = ContractOutputElement(
             type=ContractOutputType.Text,
             field="certificates",
@@ -182,6 +176,19 @@ class CensysContracts:
         return [domain, organization, auto_create, create_out_of_scope, expectations]
 
     @staticmethod
+    def ports_scan_output(labels) -> ContractOutputElement:
+        """The open ports as PortsScan items {host, port, service, asset_id},
+        one per host and port, as Nmap reports them: each finding is attached
+        to the asset of its host, never a bare port merged across hosts."""
+        return ContractOutputElement(
+            type=ContractOutputType.PortsScan,
+            field="ports_scan",
+            isMultiple=True,
+            isFindingCompatible=True,
+            labels=labels,
+        )
+
+    @staticmethod
     def tls_outputs(labels) -> list:
         """The TLS posture per service (Platform API): one text line per
         service, the exposures as CVE-shaped items (high, fail the
@@ -232,13 +239,7 @@ class CensysContracts:
                 isFindingCompatible=True,
                 labels=labels,
             ),
-            ContractOutputElement(
-                type=ContractOutputType.Port,
-                field="ports",
-                isMultiple=True,
-                isFindingCompatible=True,
-                labels=labels,
-            ),
+            CensysContracts.ports_scan_output(labels),
             ContractOutputElement(
                 type=ContractOutputType.Text,
                 field="certificates",

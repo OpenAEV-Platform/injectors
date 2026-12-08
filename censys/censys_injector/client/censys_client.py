@@ -179,18 +179,13 @@ class CensysClient:
             return CensysResult(False, message)
 
         hosts = [h.get("ip") for h in hits if _is_ipv4(h.get("ip"))]
-        ports = sorted(
-            {
-                int(svc.get("port"))
-                for h in hits
-                for svc in h.get("services") or []
-                if svc.get("port")
-            }
+        services = sum(
+            1 for h in hits for svc in h.get("services") or [] if svc.get("port")
         )
         return CensysResult(
             success=True,
-            message=f"Found {len(hosts)} hosts, {len(ports)} distinct ports",
-            outputs={"hosts": hosts, "ports": ports},
+            message=f"Found {len(hosts)} hosts, {services} open service(s)",
+            outputs={"hosts": hosts},
             records=hits,
         )
 

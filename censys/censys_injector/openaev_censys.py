@@ -15,7 +15,7 @@ from censys_injector.contracts_censys import (
     HOST_SEARCH_CONTRACT,
     ORGANIZATION_KEY,
 )
-from censys_injector.discovery import build_query, discover, host_names
+from censys_injector.discovery import build_query, discover, host_names, ports_scan
 from censys_injector.tls_posture import assess
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 
@@ -37,12 +37,14 @@ def is_checked(value) -> bool:
 def add_tls_outputs(
     result: CensysResult, records, lookup: Optional[AssetLookup] = None
 ) -> CensysResult:
-    """Add the TLS posture per service (Platform API records) to a result:
-    ``tls_posture`` lines, ``exposures`` (high, fail the VULNERABILITY
-    expectation) and ``tls_findings`` (text notes, never a fail). With a
-    *lookup*, each host is matched to its OpenAEV assets by host name, so its
-    findings are attached to them."""
+    """Add the per-host findings of the records to a result: ``ports_scan``
+    (one PortsScan finding per host and open port), the TLS posture per
+    service (Platform API records): ``tls_posture`` lines, ``exposures`` (high,
+    fail the VULNERABILITY expectation) and ``tls_findings`` (text notes, never
+    a fail). With a *lookup*, each host is matched to its OpenAEV assets by
+    host name, so its findings are attached to them."""
     asset_ids = asset_ids_by_ip(records, host_names, lookup) if lookup else {}
+    result.outputs["ports_scan"] = ports_scan(records, asset_ids)
     tls = assess(records, asset_ids)
     result.outputs.update(tls)
     if tls["tls_posture"]:

@@ -58,7 +58,8 @@ class ClientParsingTest(TestCase):
         result = self._client().search_hosts("services.port: 443")
         self.assertTrue(result.success)
         self.assertEqual(result.outputs["hosts"], ["1.2.3.4", "5.6.7.8"])
-        self.assertEqual(result.outputs["ports"], [80, 443])
+        self.assertNotIn("ports", result.outputs)
+        self.assertIn("3 open service(s)", result.message)
 
     @patch("censys_injector.client.censys_client.requests.get")
     def test_search_hosts_filters_non_ipv4(self, mock_get):
@@ -107,7 +108,6 @@ class ClientParsingTest(TestCase):
         result = self._client().search_hosts("services.port: 80")
         self.assertTrue(result.success)
         self.assertEqual(result.outputs["hosts"], ["1.2.3.4", "5.6.7.8"])
-        self.assertEqual(result.outputs["ports"], [80, 443])
         self.assertEqual(mock_get.call_count, 2)
         second_call_params = mock_get.call_args_list[1].kwargs["params"]
         self.assertEqual(second_call_params["cursor"], "CURSOR2")
