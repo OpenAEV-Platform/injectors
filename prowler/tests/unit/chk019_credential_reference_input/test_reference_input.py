@@ -9,6 +9,14 @@ from typing import Any, ClassVar
 from unittest.mock import Mock
 
 import pytest
+from tests.support import (
+    ATTACHMENT,
+    AUTHORISATION_CODE,
+    AWS_ACCOUNT_ID,
+    PROVIDER_CLASSES,
+    REFERENCE,
+    resolved_input,
+)
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -29,14 +37,6 @@ from prowler.models.provider_inputs import (
     CredentialReferenceProviderInput,
     ProviderInputError,
     validate_provider_input,
-)
-from tests.support import (
-    ATTACHMENT,
-    AUTHORISATION_CODE,
-    AWS_ACCOUNT_ID,
-    PROVIDER_CLASSES,
-    REFERENCE,
-    resolved_input,
 )
 
 PROVIDERS = tuple(PROVIDER_CLASSES)

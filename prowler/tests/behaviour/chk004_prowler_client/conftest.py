@@ -12,6 +12,7 @@ from pyoaev.credential import (
     AzureServicePrincipalSecret,
     GcpServiceAccountSecret,
 )
+from tests.support import ATTACHMENT
 
 from prowler._core.cli_engine import CommandResult, ExecutionSpecification
 from prowler.models.provider_inputs import (
@@ -20,7 +21,6 @@ from prowler.models.provider_inputs import (
     GcpProviderInput,
     KubernetesProviderInput,
 )
-from tests.support import ATTACHMENT
 
 
 @dataclass

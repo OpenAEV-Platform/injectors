@@ -6,6 +6,7 @@ import threading
 from collections.abc import Sequence
 
 import pytest
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -23,7 +24,6 @@ from prowler.contracts import (
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import ProwlerConfig
-from tests.support import ATTACHMENT, parsed_input
 
 
 def _contract(route: str) -> BaseProwlerContract:

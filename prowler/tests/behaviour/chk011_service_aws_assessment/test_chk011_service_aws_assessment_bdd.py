@@ -11,6 +11,7 @@ import pytest
 from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
 from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -34,12 +35,11 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from tests.support import ATTACHMENT, parsed_input
 
 from .conftest import (
     ACCESS_KEY_CANARY,
-    AWS_PAYLOAD,
     ATTACHMENTS,
+    AWS_PAYLOAD,
     ENDPOINT_URL,
     SECRET_KEY_CANARY,
     SESSION_TOKEN_CANARY,

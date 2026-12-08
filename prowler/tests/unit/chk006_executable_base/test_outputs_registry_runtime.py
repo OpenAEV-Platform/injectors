@@ -14,6 +14,7 @@ from pyoaev.contracts.contract_config import (  # type: ignore[import-untyped]
 )
 from pyoaev.credential import AwsAccessKeySecret  # type: ignore[import-untyped]
 from pyoaev.utils import AppLogger  # type: ignore[import-untyped]
+from tests.support import ATTACHMENT
 
 from prowler._core.cli_engine import (
     CliEngineError,
@@ -38,7 +39,6 @@ from prowler.models.findings import (
     OpenAevFinding,
     map_ocsf_finding,
 )
-from tests.support import ATTACHMENT
 
 _ATTACHMENTS = {
     "credential_references": [ATTACHMENT.reference],

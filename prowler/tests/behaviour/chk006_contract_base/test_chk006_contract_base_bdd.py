@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tests.support import ATTACHMENT
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -23,7 +24,6 @@ from prowler.models.provider_inputs import (
     GcpProviderInput,
     KubernetesProviderInput,
 )
-from tests.support import ATTACHMENT
 
 
 def _subject() -> Any:

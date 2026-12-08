@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import get_args
 
+from tests.support import ATTACHMENT
+
 from prowler._core.prowler_client import (
     AwsServiceSelector,
     AzureServiceSelector,
@@ -17,7 +19,6 @@ from prowler.contracts.selectable import (
     SERVICE_SELECT_CHOICES,
     SERVICE_SELECT_VALUES,
 )
-from tests.support import ATTACHMENT
 
 _SERVICE_SELECTORS = {
     "aws": AwsServiceSelector,

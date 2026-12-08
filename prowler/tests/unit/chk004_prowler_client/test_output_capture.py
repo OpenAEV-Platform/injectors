@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from tests.support import resolved_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -18,7 +19,6 @@ from prowler._core.cli_engine import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import AwsProviderInput
-from tests.support import resolved_input
 
 
 def _api() -> Any:

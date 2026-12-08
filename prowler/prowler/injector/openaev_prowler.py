@@ -10,7 +10,6 @@ from typing import Literal
 
 from pyoaev.credential import (
     AwsAssumeRoleSecret,
-    CredentialResolutionError,
     ResolvedSecret,
     get_credential_attachment,
     parse_resolved_secret,

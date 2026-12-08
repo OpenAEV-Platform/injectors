@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.support import ATTACHMENT
 
 from prowler.contracts import (
     DEFAULT_PROWLER_CONTRACTS,
@@ -16,7 +17,6 @@ from prowler.models.provider_inputs import (
     AzureProviderInput,
     GcpProviderInput,
 )
-from tests.support import ATTACHMENT
 
 _ROUTES = (
     ("aws/select-service", "aws", "prowler_service"),

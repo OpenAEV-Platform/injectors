@@ -15,6 +15,7 @@ from pyoaev.credential import (  # type: ignore[import-untyped]
     InvalidResolvedSecretError,
     UnsupportedSecretTypeError,
 )
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -34,8 +35,6 @@ from prowler.injector.failure_taxonomy import (
     _GUIDANCE_BY_FAILURE_KIND,
     _SUMMARY_BY_FAILURE_KIND,
 )
-
-from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 PLATFORM_CODES = (
     (CredentialErrorCode.CREDENTIAL_NOT_FOUND, "credential_not_found"),
