@@ -181,16 +181,64 @@ class DiscoveryTest(TestCase):
         self.assertEqual(
             findings,
             [
-                {"host": "192.0.2.1", "port": 22, "service": "ssh", "asset_id": ["a1"]},
-                {"host": "192.0.2.2", "port": 22, "service": "ssh", "asset_id": ["a2"]},
+                {
+                    "host": "192.0.2.1",
+                    "port": 22,
+                    "service": "ssh",
+                    "observation": "passive",
+                    "asset_id": ["a1"],
+                },
+                {
+                    "host": "192.0.2.2",
+                    "port": 22,
+                    "service": "ssh",
+                    "observation": "passive",
+                    "asset_id": ["a2"],
+                },
             ],
         )
 
     def test_ports_scan_without_asset_leaves_asset_id_out(self):
         findings = ports_scan([{"ip": "192.0.2.1", "services": [{"port": 443}]}])
         self.assertEqual(
-            findings, [{"host": "192.0.2.1", "port": 443, "service": "unknown"}]
+            findings,
+            [
+                {
+                    "host": "192.0.2.1",
+                    "port": 443,
+                    "service": "unknown",
+                    "observation": "passive",
+                }
+            ],
         )
+
+    def test_ports_scan_keeps_censys_observation_time(self):
+        """A cached service keeps Censys's own scan time, never the inject time."""
+        records = [
+            {
+                "ip": "192.0.2.1",
+                "last_updated_at": "2026-11-20T10:00:00Z",
+                "services": [
+                    {
+                        "port": 22,
+                        "protocol": "SSH",
+                        "scan_time": "2026-11-18T06:30:00Z",
+                    },
+                    {"port": 80, "protocol": "HTTP"},
+                ],
+            },
+            {"ip": "192.0.2.2", "services": [{"port": 443}]},
+        ]
+        findings = ports_scan(records)
+        self.assertEqual(
+            [(f["port"], f.get("observed_at")) for f in findings],
+            [
+                (22, "2026-11-18T06:30:00Z"),
+                (80, "2026-11-20T10:00:00Z"),
+                (443, None),
+            ],
+        )
+        self.assertTrue(all(f["observation"] == "passive" for f in findings))
 
     def test_out_of_scope_assets_only_on_request_and_tagged(self):
         outputs, _ = discover(HITS, ["example.com"], create_out_of_scope=True)
@@ -264,13 +312,20 @@ class RunDomainDiscoveryTest(TestCase):
                     "host": "1.2.3.4",
                     "port": 443,
                     "service": "unknown",
+                    "observation": "passive",
                     "asset_id": ["a-www"],
                 },
-                {"host": "1.2.3.5", "port": 8443, "service": "unknown"},
+                {
+                    "host": "1.2.3.5",
+                    "port": 8443,
+                    "service": "unknown",
+                    "observation": "passive",
+                },
                 {
                     "host": "1.2.3.6",
                     "port": 22,
                     "service": "ssh",
+                    "observation": "passive",
                     "asset_id": ["a-mail"],
                 },
             ],

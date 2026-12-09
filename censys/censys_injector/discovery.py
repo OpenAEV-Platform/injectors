@@ -260,6 +260,20 @@ def _service_name(service: Dict) -> str:
     return "unknown"
 
 
+def _observed_at(service: Dict, record: Dict) -> Optional[str]:
+    """When Censys itself last saw the service, ISO 8601: the service's
+    ``scan_time`` (Platform API) or ``observed_at`` (Search API v2), else the
+    host's ``last_updated_at``; None when Censys gives none."""
+    for value in (
+        service.get("scan_time"),
+        service.get("observed_at"),
+        record.get("last_updated_at"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def _port(value) -> Optional[int]:
     try:
         port = int(value)
@@ -280,6 +294,9 @@ def ports_scan(
     asset_ids = asset_ids or {}
     findings: List[Dict] = []
     seen: set = set()
+    # Censys is a passive source: each finding is marked passive and keeps
+    # Censys's own observation time, so the platform never reads a cached
+    # service as a fresh detection at the inject time (openaev #10399).
     for record in records:
         ip = record.get("ip")
         if not _is_ip(ip):
@@ -293,7 +310,11 @@ def ports_scan(
                 "host": ip,
                 "port": port,
                 "service": _service_name(service),
+                "observation": "passive",
             }
+            observed_at = _observed_at(service, record)
+            if observed_at:
+                finding["observed_at"] = observed_at
             if asset_ids.get(ip):
                 finding["asset_id"] = asset_ids[ip]
             findings.append(finding)
