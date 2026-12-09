@@ -2,13 +2,15 @@ import json
 import time
 from typing import Dict
 
+from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+
+from injector_common.dump_config import intercept_dump_argument
+from injector_common.target_completion import TargetCompletion
+
 from ai_redteam import marker as marker_mod
 from ai_redteam.configuration.config_loader import ConfigLoader
 from ai_redteam.engines import build_registry, contract_engine_map
 from ai_redteam.targets.target_resolver import resolve_targets
-from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
-
-from injector_common.dump_config import intercept_dump_argument
 
 
 class OpenAEVAiRedTeam:
@@ -88,6 +90,12 @@ class OpenAEVAiRedTeam:
             )
 
         logger.info(f"Invoking engine '{engine_key}' run() for inject {inject_id}...")
+        completion = TargetCompletion(
+            self.helper,
+            inject_id,
+            [t.asset_id for t in targets],
+            label="AI red-team",
+        )
         results = []
         for target in targets:
             # Monotonic clock: this is a self-contained elapsed measurement, so it must not
@@ -105,38 +113,35 @@ class OpenAEVAiRedTeam:
                 f"output_keys={sorted((result.outputs or {}).keys())}"
             )
             results.append(result)
-            # Per-target execution trace so the target's result view is not empty. The final
-            # completion callback stays global (aggregated summary in "Execution details"); this
-            # target-scoped trace carries the AI target asset id so the platform shows it under
-            # that target's execution timeline.
-            self._send_target_trace(inject_id, target, result, target_duration)
+            self._send_target_trace(
+                completion, inject_id, target, result, target_duration
+            )
 
-        return self._aggregate_results(targets, results)
+        aggregated = self._aggregate_results(targets, results)
+        aggregated["target_completion"] = completion
+        return aggregated
 
-    def _send_target_trace(self, inject_id, target, result, duration: int) -> None:
-        """Emit a target-scoped execution trace for one AI target.
+    def _send_target_trace(
+        self, completion, inject_id, target, result, duration: int
+    ) -> None:
+        """The result of one asset-backed AI target, under that target's timeline.
 
-        Only asset-backed targets (ai_target / asset-group modes) have a per-target result view,
-        so inline/manual targets (no ``asset_id``) are skipped - their output already appears in the
-        global completion trace. Uses the ``command_execution`` action (an intermediate EXECUTION
-        trace) so it never triggers the terminal-completion handling reserved for the final
-        aggregated callback. ``duration`` is this target's own engine-run time (not the cumulative
-        inject elapsed time) so the per-target timeline entry reflects that target's run.
+        Inline/manual targets (no ``asset_id``) are skipped: their output is in the global
+        trace. ``duration`` is this target's own engine-run time.
         """
         asset_id = getattr(target, "asset_id", None)
         if not asset_id:
             return
         logger = self.helper.injector_logger
         try:
-            self.helper.api.inject.execution_callback(
-                inject_id=inject_id,
-                data={
+            completion.send_trace(
+                {
                     "execution_message": result.message,
                     "execution_status": result.status,
                     "execution_duration": duration,
                     "execution_action": "command_execution",
                     "execution_context_identifiers": [asset_id],
-                },
+                }
             )
             logger.info(
                 f"Per-target execution trace sent for inject {inject_id} "
@@ -243,15 +248,14 @@ class OpenAEVAiRedTeam:
                 f"Sending completion callback for inject {inject_id} "
                 f"(status={result['status']}, duration={int(time.time() - start)}s)"
             )
-            self.helper.api.inject.execution_callback(
-                inject_id=inject_id,
-                data={
+            result["target_completion"].complete(
+                {
                     "execution_message": result["message"],
                     "execution_output_structured": json.dumps(result["outputs"]),
                     "execution_status": result["status"],
                     "execution_duration": int(time.time() - start),
                     "execution_action": "complete",
-                },
+                }
             )
             logger.info(f"Completion callback sent for inject {inject_id}")
         except Exception as e:  # noqa: BLE001

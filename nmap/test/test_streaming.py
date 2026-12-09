@@ -8,9 +8,10 @@ from unittest.mock import MagicMock, patch
 
 import requests
 from pyoaev.exceptions import OpenAEVUpdateError
+from pyoaev.signatures.types import ExecutionStatus
 
 import nmap.openaev_nmap as module
-from injector_common.outcomes import HOST_DOWN, HOST_UP, NOT_SCANNED, WARNING
+from injector_common.outcomes import HOST_DOWN, HOST_UP, NOT_SCANNED
 from injector_common.targets import Targets
 from nmap.configuration.nmap_configs import ConfigLoaderNmap
 from nmap.contracts.nmap_constants import TCP_SYN_SCAN_CONTRACT
@@ -168,7 +169,7 @@ class TestStreamingInjector(unittest.TestCase):
             (at, d)
             for at, d in times
             if d.get("execution_context_identifiers")
-            and d["execution_action"] == "command_execution"
+            and d["execution_action"] == "complete"
         ]
         by_asset = {d["execution_context_identifiers"][0]: (at, d) for at, d in traces}
         self.assertEqual(len(traces), 4)
@@ -178,10 +179,10 @@ class TestStreamingInjector(unittest.TestCase):
             self.assertLess(at, 2.5)
             self.assertEqual(data["execution_status"], "EXECUTED")
         at, data = by_asset["a4"]
-        self.assertEqual(data["execution_status"], WARNING)
+        self.assertEqual(data["execution_status"], ExecutionStatus.WARNING)
         self.assertIn(TIME_LIMIT_REASON, data["execution_message"])
         # The terminal result is partial; the unfinished target is not scanned.
-        self.assertEqual(result["status"], WARNING)
+        self.assertEqual(result["status"], ExecutionStatus.WARNING)
         states = {o.resolution.target: o.state for o in result["outcomes"]}
         self.assertEqual(states["10.0.0.4"], NOT_SCANNED)
         self.assertTrue(result["message"].startswith("nmap terminated at its 3 s"))

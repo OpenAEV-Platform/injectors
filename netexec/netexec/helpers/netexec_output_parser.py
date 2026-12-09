@@ -24,50 +24,16 @@ from netexec.helpers.credential_extractors import (
     get_username_extractor,
     get_vulnerability_extractor,
 )
+from netexec.helpers.netexec_lines import (
+    is_auth_line,
+    is_banner_line,
+    is_error_line,
+    parse_line,
+)
 
 # ---------------------------------------------------------------------------
 # Line-level helpers
 # ---------------------------------------------------------------------------
-
-# Common netexec line prefix:
-#   PROTO/MODULE  IP  PORT  HOSTNAME  <rest>
-_LINE_PREFIX = re.compile(
-    r"^(?P<label>\S+)\s+"
-    r"(?P<ip>\S+)\s+"
-    r"(?P<port>\d+)\s+"
-    r"(?P<hostname>\S+)\s+"
-    r"(?P<rest>.*)$"
-)
-
-# Authentication confirmation -- must be SKIPPED everywhere.
-#   [+] domain\user:secret   or   [+] domain\user:secret (Pwn3d!)
-_AUTH_LINE = re.compile(r"\[\+\]\s+\S+\\\S+:\S+")
-
-
-def _parse_line(raw: str) -> tuple[str, str, str, str]:
-    """Return (label, ip, hostname, rest) or ("", "", "", "") if unparseable."""
-    m = _LINE_PREFIX.match(raw)
-    if not m:
-        return ("", "", "", raw.strip())
-    return (
-        m.group("label"),
-        m.group("ip"),
-        m.group("hostname"),
-        m.group("rest").strip(),
-    )
-
-
-def _is_auth_line(rest: str) -> bool:
-    return bool(_AUTH_LINE.match(rest))
-
-
-def _is_banner_line(rest: str) -> bool:
-    return rest.startswith("[*]")
-
-
-def _is_error_line(rest: str) -> bool:
-    """Error lines from netexec — already visible in execution traces."""
-    return rest.startswith("[-]")
 
 
 def _is_noise(rest: str) -> bool:
@@ -167,14 +133,14 @@ class NetExecOutputParser:
         # Collect module-output lines (skip auth, banners, errors, noise)
         finding_lines: list[tuple[str, str, str]] = []  # (ip, hostname, rest)
         for raw in lines:
-            label, ip, hostname, rest = _parse_line(raw)
+            label, ip, hostname, rest = parse_line(raw)
             if not rest:
                 continue
-            if _is_auth_line(rest):
+            if is_auth_line(rest):
                 continue
-            if _is_banner_line(rest):
+            if is_banner_line(rest):
                 continue
-            if _is_error_line(rest):
+            if is_error_line(rest):
                 continue
             if _is_noise(rest):
                 continue

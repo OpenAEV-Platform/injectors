@@ -2,13 +2,12 @@ import re
 from typing import Dict, Iterable, List, Optional, Set
 
 from lxml import objectify
+from pyoaev.signatures.types import ExecutionStatus
 
 from injector_common.outcomes import (
-    ERROR,
     HOST_DOWN,
     HOST_UP,
     NOT_SCANNED,
-    WARNING,
     TargetOutcome,
     build_global_message,
     summarize_outcomes,
@@ -394,7 +393,9 @@ class NmapOutputParser:
         message = build_global_message(summary, outcomes)
         status = summary.status
         if time_limit_seconds:
-            status = WARNING if summary.scanned else ERROR
+            status = (
+                ExecutionStatus.WARNING if summary.scanned else ExecutionStatus.ERROR
+            )
             message = (
                 f"nmap terminated at its {time_limit_seconds} s scan time limit"
                 + (f" (source: {time_limit_source})" if time_limit_source else "")

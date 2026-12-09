@@ -263,6 +263,10 @@ class TestOpenAEVNmap(unittest.TestCase):
         message_data = MagicMock()
         message_data.inject_id = "inject-id"
         message_data.get_targets.return_value = ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+        message_data.target_results.ip_to_asset_id_map = {
+            "10.0.0.1": "asset-1",
+            "10.0.0.2": "asset-2",
+        }
         # Two asset-backed targets and one manual target (no asset id): only the
         # asset-backed ones get a target-scoped outcome trace, after the scan.
         m_xmlparse.return_value = {
@@ -311,7 +315,7 @@ class TestOpenAEVNmap(unittest.TestCase):
             ],
         )
         for c in target_calls:
-            self.assertEqual(c.kwargs["data"]["execution_action"], "command_execution")
+            self.assertEqual(c.kwargs["data"]["execution_action"], "complete")
 
     @patch.object(module, "run_nmap")
     @patch.object(module.Targets, "build_execution_message")
@@ -522,7 +526,7 @@ class TestOpenAEVNmap(unittest.TestCase):
         injector.helper.api.inject.execution_reception.assert_called_once_with(
             inject_id=message_data.inject_id, data={"tracking_total_count": 1}
         )
-        m_nmap_execution.assert_called_once_with(ANY, message_data)
+        m_nmap_execution.assert_called_once_with(ANY, message_data, ANY)
         m_signaturemanager.return_value.post_execution_updates.assert_called_once_with(
             m_executiondetails.return_value,
             m_signaturemanager.return_value.build_execution_signatures.return_value,
@@ -591,7 +595,7 @@ class TestOpenAEVNmap(unittest.TestCase):
         injector.helper.api.inject.execution_reception.assert_called_once_with(
             inject_id=message_data.inject_id, data={"tracking_total_count": 1}
         )
-        m_nmap_execution.assert_called_once_with(ANY, message_data)
+        m_nmap_execution.assert_called_once_with(ANY, message_data, ANY)
         m_signaturemanager.return_value.post_execution_updates.assert_called_once_with(
             m_executiondetails.return_value,
             m_signaturemanager.return_value.build_execution_signatures.return_value,
@@ -662,7 +666,7 @@ class TestOpenAEVNmap(unittest.TestCase):
         # both calls genuinely overlapped instead of running one after another.
         overlapped = []
 
-        def blocking_execution(_start, msg_data):
+        def blocking_execution(_start, msg_data, _completion):
             barrier.wait(timeout=barrier_timeout)
             overlapped.append(msg_data.inject_id)
             return {

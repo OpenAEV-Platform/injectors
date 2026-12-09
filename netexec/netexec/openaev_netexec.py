@@ -16,6 +16,7 @@ from injector_common.constants import TARGET_PROPERTY_SELECTOR_KEY, TARGET_SELEC
 from injector_common.data_helpers import DataHelpers
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
+from injector_common.target_completion import TargetCompletion
 from injector_common.targets import TargetProperty, Targets
 from injector_common.traces import send_per_target_traces
 from netexec.configuration.config_loader import ConfigLoader
@@ -29,6 +30,7 @@ from netexec.helpers.netexec_command_builder import (
 )
 from netexec.helpers.netexec_output_parser import NetExecOutputParser
 from netexec.helpers.netexec_process import execute_netexec
+from netexec.helpers.netexec_target_traces import target_traces
 from netexec.helpers.spider_plus_parser import parse_spider_output_dir
 
 _SENSITIVE_KEYS = {"password", "hash", "key_file", "username", "domain"}
@@ -232,7 +234,7 @@ class OpenAEVNetExecInjector:
             "stderr_raw": stderr,
             "returncode": returncode,
             "parsed": parse_result,
-            "targets": targets,
+            "target_results": target_results,
             "targets_meta": targets_meta,
             "execution_details": execution_details,
             "execution_signatures": execution_signatures,
@@ -313,7 +315,8 @@ class OpenAEVNetExecInjector:
             stdout = (result.get("stdout") or "").strip()
             stderr = (result.get("stderr") or "").strip()
             parsed = result.get("parsed")
-            targets = result.get("targets", [])
+            target_results = result.get("target_results")
+            targets = target_results.targets if target_results else []
             targets_meta = result.get("targets_meta", [])
             execution_details = result.get("execution_details", [])
             execution_signatures = result.get("execution_signatures", [])
@@ -340,10 +343,14 @@ class OpenAEVNetExecInjector:
                 parsed["outputs"] if parsed and parsed.get("outputs") else {}
             )
 
-            self.helper.api.inject.execution_callback(
-                inject_id=inject_id,
-                data=callback_data,
+            completion = TargetCompletion.of(
+                self.helper, inject_id, target_results, label="NetExec"
             )
+            if result["success"]:
+                duration = callback_data["execution_duration"]
+                for target, trace in target_traces(stdout, targets).items():
+                    completion.send_target_trace(target, trace, duration)
+            completion.complete(callback_data)
 
             if targets:
                 protocol = result.get("protocol", "")

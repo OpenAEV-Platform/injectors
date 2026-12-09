@@ -145,7 +145,7 @@ class TestProcessMessage(unittest.TestCase):
         m_limit.return_value = SimpleNamespace(seconds=100)
         m_checks.return_value = {
             "message": "done",
-            "status": module.EXECUTED,
+            "status": module.ExecutionStatus.EXECUTED,
             "outputs": {"findings": []},
         }
 
@@ -153,7 +153,7 @@ class TestProcessMessage(unittest.TestCase):
 
         self.assertEqual(m_checks.call_args.kwargs["probe_timeout"], 7)
         data = instance.helper.api.inject.execution_callback.call_args.kwargs["data"]
-        self.assertEqual(data["execution_status"], module.EXECUTED)
+        self.assertEqual(data["execution_status"], module.ExecutionStatus.EXECUTED)
         self.assertEqual(data["execution_action"], "complete")
         self.assertEqual(
             json.loads(data["execution_output_structured"]), {"findings": []}
@@ -173,7 +173,7 @@ class TestProcessMessage(unittest.TestCase):
         instance.process_message(message({}))
 
         data = instance.helper.api.inject.execution_callback.call_args.kwargs["data"]
-        self.assertEqual(data["execution_status"], module.ERROR)
+        self.assertEqual(data["execution_status"], module.ExecutionStatus.ERROR)
         self.assertIn("boom", data["execution_message"])
 
     @patch.object(module, "MessageData", side_effect=KeyError("target_selector"))
@@ -183,7 +183,7 @@ class TestProcessMessage(unittest.TestCase):
         instance.process_message(message({}))
 
         data = instance.helper.api.inject.execution_callback.call_args.kwargs["data"]
-        self.assertEqual(data["execution_status"], module.ERROR)
+        self.assertEqual(data["execution_status"], module.ExecutionStatus.ERROR)
         self.assertIn("Pre-execution failure", data["execution_message"])
 
     @patch.object(module, "MessageData", side_effect=KeyError("injection"))
@@ -239,10 +239,10 @@ class TestProcessMessage(unittest.TestCase):
                 for t in traces
             ],
             [
-                ("command_execution", module.WARNING, "asset-off"),
-                ("command_execution", module.EXECUTED, "asset-web"),
-                ("command_execution", module.WARNING, "asset-db"),
-                ("complete", module.WARNING),
+                ("complete", module.ExecutionStatus.WARNING, "asset-off"),
+                ("complete", module.ExecutionStatus.EXECUTED, "asset-web"),
+                ("complete", module.ExecutionStatus.WARNING, "asset-db"),
+                ("command_execution", module.ExecutionStatus.WARNING),
             ],
         )
         self.assertEqual(
@@ -278,7 +278,7 @@ class TestProcessMessage(unittest.TestCase):
         )
         self.assertEqual(
             [(o.resolution.asset_id, o.status, o.scanned) for o in outcomes],
-            [("asset-1", module.WARNING, True), ("asset-2", module.WARNING, False)],
+            [("asset-1", module.ExecutionStatus.WARNING, True), ("asset-2", module.ExecutionStatus.WARNING, False)],
         )
         self.assertEqual(
             outcomes[0].describe(),
@@ -294,7 +294,7 @@ class TestProcessMessage(unittest.TestCase):
             {"ready": endpoints, "not_ready": [], "not_checked": []},
         )
         self.assertEqual(len(outcome.describe()), MAX_TRACE_MESSAGE_LENGTH)
-        self.assertEqual(outcome.status, module.EXECUTED)
+        self.assertEqual(outcome.status, module.ExecutionStatus.EXECUTED)
 
     def test_unreachable_report_message(self):
         result = module.build_result(

@@ -309,7 +309,7 @@ The `pyoaev` library abstracts all communication with the `OpenAEV` platform:
 - **Registration:** on startup, the injector registers itself and its contracts via the OpenAEV API.
 - **Message consumption:** `helper.listen(message_callback=self.process_message)` subscribes to RabbitMQ and invokes the callback per inject execution message.
 - **Reception acknowledgement:** call `helper.api.inject.execution_reception()` immediately on receiving a message to inform the platform.
-- **Result reporting:** call `helper.api.inject.execution_callback()` on completion (success or error).
+- **Result reporting:** end every run with `TargetCompletion.complete()` from `injector_common.target_completion` (success or error). It sends one `complete` per asset, as agents do.
 
 The standard `process_message` skeleton:
 
@@ -322,30 +322,26 @@ def process_message(self, data: dict) -> None:
     self.helper.api.inject.execution_reception(
         inject_id=inject_id, data={"tracking_total_count": 1}
     )
+    completion = TargetCompletion.of(
+        self.helper, inject_id, target_results, label="My tool"
+    )
 
     try:
-        output_structured, output_message = self._execute(data)
-        self.helper.api.inject.execution_callback(
-            inject_id=inject_id,
-            data={
-                "execution_message": output_message,
-                "execution_output_structured": json.dumps(output_structured),
-                "execution_status": "SUCCESS",
-                "execution_duration": int(time.time() - start),
-                "execution_action": "complete",
-            },
-        )
+        output_structured, output_message = self._execute(data, completion)
+        callback_data = {
+            "execution_message": output_message,
+            "execution_output_structured": json.dumps(output_structured),
+            "execution_status": ExecutionStatus.EXECUTED,
+        }
     except Exception as err:
         self.helper.injector_logger.error("Execution error", {"error": str(err)})
-        self.helper.api.inject.execution_callback(
-            inject_id=inject_id,
-            data={
-                "execution_message": str(err),
-                "execution_status": "ERROR",
-                "execution_duration": int(time.time() - start),
-                "execution_action": "complete",
-            },
-        )
+        callback_data = {
+            "execution_message": str(err),
+            "execution_status": ExecutionStatus.ERROR,
+        }
+    callback_data["execution_duration"] = int(time.time() - start)
+    callback_data["execution_action"] = InjectExecutionActions.COMPLETE
+    completion.complete(callback_data)
 
 def start(self):
     self.helper.listen(message_callback=self.process_message)
@@ -398,11 +394,24 @@ class InvalidContractError(ValueError): pass
 
 Every inject execution must produce a result, whether it succeeded or failed. The result includes:
 
-- `execution_status`: `"SUCCESS"` or `"ERROR"`
+- `execution_status`: an `ExecutionStatus` (`EXECUTED`, `WARNING`, `ERROR`…)
 - `execution_message`: human-readable output rendered in the OpenAEV UI (use `output_trace_config` for rich formatting)
 - `execution_output_structured`: JSON-serialised Pydantic model (assets, findings) — `json.dumps(output_structured)`
 - `execution_duration`: wall-clock seconds as integer
 - `execution_action`: always `"complete"` for terminal results
+
+Statuses and actions come from `pyoaev.signatures.types` (`ExecutionStatus`, `InjectExecutionActions`); never redefine them.
+
+### One result per asset
+
+The platform closes the inject once every asset it sent (skipped ones included) has its own `complete`, as for agents. `TargetCompletion` handles it:
+
+- `completion.send_target_trace(target, trace, duration)`: the result of one target, read from the tool's output. Its first trace becomes that asset's `complete`.
+- `completion.complete(callback_data)`: the global output goes as `command_execution`; every asset still open gets the run's status.
+- A failed run (ERROR) keeps one global ERROR `complete`. Pass `run_status` to `send_target_outcome_traces` instead of deciding it in the injector.
+- Without any asset (manual targets only), `complete` sends the global `complete` as before.
+
+Read the tool's output per target in its own file (e.g. `netexec/helpers/netexec_target_traces.py`), not in the findings parser.
 
 Structured output (e.g. auto-created assets) uses Pydantic models from `models/output_structured.py` and is serialised via `.model_dump()` before JSON encoding.
 

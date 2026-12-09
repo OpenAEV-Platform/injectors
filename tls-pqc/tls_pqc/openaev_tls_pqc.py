@@ -10,6 +10,7 @@ from pyoaev.signatures import (
     build_network_configs,
 )
 from pyoaev.signatures.models import ExecutionDetails
+from pyoaev.signatures.types import ExecutionStatus
 from tls_pqc.configuration.config_loader import ConfigLoader
 from tls_pqc.contracts.tls_pqc_constants import (
     ACTION_OUTPUT_FIELD,
@@ -35,15 +36,11 @@ from tls_pqc.helpers.tls_probe import (
 )
 from tls_pqc.models.data import MessageData
 
-from injector_common.callbacks import call_with_retry
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone
 from injector_common.outcomes import (
-    ERROR,
-    EXECUTED,
     MAX_TRACE_MESSAGE_LENGTH,
     NOT_SCANNED,
-    WARNING,
     TargetOutcome,
     send_skipped_asset_traces,
     send_target_outcome_traces,
@@ -54,6 +51,7 @@ from injector_common.scan_budget import (
     resolve_scan_timeout,
     send_scan_time_limit_trace,
 )
+from injector_common.target_completion import TargetCompletion
 from injector_common.targets import TargetExtractionResult, TargetResolution, Targets
 
 # Deployment variable of the whole-run ceiling, named in the time limit traces.
@@ -223,11 +221,11 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
 
     reachable = [r for r in reports if r.reachable]
     if not reachable:
-        status = ERROR
+        status = ExecutionStatus.ERROR
     elif not_checked or len(reachable) < len(reports):
-        status = WARNING
+        status = ExecutionStatus.WARNING
     else:
-        status = EXECUTED
+        status = ExecutionStatus.EXECUTED
 
     vulnerable_endpoints = sum(len(e["vulnerable"]) for e in by_asset.values())
     message = (
@@ -297,8 +295,12 @@ class AssetReadiness(TargetOutcome):
         )
 
     @property
-    def status(self) -> str:
-        return EXECUTED if self.state == ASSET_READY else WARNING
+    def status(self) -> ExecutionStatus:
+        return (
+            ExecutionStatus.EXECUTED
+            if self.state == ASSET_READY
+            else ExecutionStatus.WARNING
+        )
 
     def describe(self) -> str:
         """E.g. 'web-01.example.com (asset web-01): post-quantum ready
@@ -419,11 +421,15 @@ class OpenAEVTlsPqc:
         signatures = self._start_signatures(msg_data)
         if msg_data.selector_key == "manual":
             endpoints = self._attach_manual_assets(msg_data, endpoints, start)
+        completion = TargetCompletion.of(
+            self.helper, msg_data.inject_id, msg_data.target_results, label="TLS check"
+        )
         send_skipped_asset_traces(
             self.helper,
             msg_data.inject_id,
             Targets.skipped_of(msg_data.target_results),
             start,
+            completion=completion,
         )
         limit = self.scan_time_limit_for(None)
         send_scan_time_limit_trace(
@@ -441,13 +447,15 @@ class OpenAEVTlsPqc:
                 result.get("by_asset") or {}, msg_data.target_results
             )
             status = result["status"]
-            if status == EXECUTED and Targets.skipped_of(msg_data.target_results):
+            if status == ExecutionStatus.EXECUTED and Targets.skipped_of(
+                msg_data.target_results
+            ):
                 # Assets without a target value were never checked.
-                status = WARNING
+                status = ExecutionStatus.WARNING
             held_back = add_out_of_scope(result, msg_data.out_of_scope)
-            if status == EXECUTED and held_back:
+            if status == ExecutionStatus.EXECUTED and held_back:
                 # Targets outside the scope domains were never checked.
-                status = WARNING
+                status = ExecutionStatus.WARNING
             callback_data = {
                 "execution_message": result["message"],
                 "execution_status": status,
@@ -457,20 +465,23 @@ class OpenAEVTlsPqc:
             self.helper.injector_logger.error("TLS check failed: " + str(err))
             callback_data = {
                 "execution_message": "TLS check failed: " + str(err),
-                "execution_status": ERROR,
+                "execution_status": ExecutionStatus.ERROR,
             }
-        send_target_outcome_traces(self.helper, msg_data.inject_id, outcomes, start)
+        send_target_outcome_traces(
+            self.helper,
+            msg_data.inject_id,
+            outcomes,
+            start,
+            completion=completion,
+            run_status=callback_data["execution_status"],
+        )
         callback_data["execution_action"] = "complete"
         callback_data["execution_duration"] = int(time.time() - start)
-        call_with_retry(
-            lambda: self.helper.api.inject.execution_callback(
-                inject_id=msg_data.inject_id, data=callback_data
-            ),
-            self.helper.injector_logger,
-            f"Terminal callback of inject {msg_data.inject_id}",
-        )
+        completion.complete(callback_data)
         self._send_signatures(
-            msg_data, signatures, callback_data["execution_status"] == ERROR
+            msg_data,
+            signatures,
+            callback_data["execution_status"] == ExecutionStatus.ERROR,
         )
 
     def _start_signatures(self, msg_data: MessageData):
@@ -549,7 +560,7 @@ class OpenAEVTlsPqc:
                 inject_id=msg_data.inject_id,
                 data={
                     "execution_message": message[:MAX_TRACE_MESSAGE_LENGTH],
-                    "execution_status": WARNING,
+                    "execution_status": ExecutionStatus.WARNING,
                     "execution_duration": int(time.time() - start),
                     "execution_action": "command_execution",
                 },
@@ -616,7 +627,7 @@ class OpenAEVTlsPqc:
             inject_id=inject_id,
             data={
                 "execution_message": "Pre-execution failure: " + str(err),
-                "execution_status": ERROR,
+                "execution_status": ExecutionStatus.ERROR,
                 "execution_duration": int(time.time() - start),
                 "execution_action": "complete",
             },

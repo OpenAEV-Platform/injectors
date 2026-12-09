@@ -72,7 +72,7 @@ class TestRunChecks(unittest.TestCase):
                 ("192.0.2.1", 443, None, "asset-1", 7),
             ],
         )
-        self.assertEqual(result["status"], module.EXECUTED)
+        self.assertEqual(result["status"], module.ExecutionStatus.EXECUTED)
         outputs = result["outputs"]
         self.assertEqual(outputs["pqc_ready_endpoints"], ["ready.test:443"])
         # The classical-only key exchange is an exposure (high, CVE output),
@@ -112,7 +112,7 @@ class TestRunChecks(unittest.TestCase):
             probe=lambda host, port, **_: report(host, ready=True),
             clock=lambda: next(ticks),
         )
-        self.assertEqual(result["status"], module.WARNING)
+        self.assertEqual(result["status"], module.ExecutionStatus.WARNING)
         self.assertIn(
             "b.test:443: not checked (scan time limit reached)",
             [note["name"] for note in result["outputs"]["findings"]],
@@ -141,7 +141,7 @@ class TestRunChecks(unittest.TestCase):
 
     def test_nothing_reachable_is_an_error(self):
         result = module.build_result([EndpointReport("x.test", 443)], [])
-        self.assertEqual(result["status"], module.ERROR)
+        self.assertEqual(result["status"], module.ExecutionStatus.ERROR)
         # Not reached: no verdict, so no exposure.
         self.assertEqual(result["outputs"]["exposures"], [])
 
@@ -159,7 +159,7 @@ class TestVerdict(unittest.TestCase):
         r.certificates = [cert("RSA", 2048)]
         result = module.build_result([r], [])
         outputs = result["outputs"]
-        self.assertEqual(result["status"], module.EXECUTED)
+        self.assertEqual(result["status"], module.ExecutionStatus.EXECUTED)
         self.assertEqual(outputs["exposures"], [])
         self.assertEqual(outputs["weaknesses"], [])
         self.assertEqual(len(outputs["findings"]), 1)

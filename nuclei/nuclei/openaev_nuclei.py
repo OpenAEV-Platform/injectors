@@ -23,6 +23,7 @@ from injector_common.scan_budget import (  # noqa: F401 (re-exported for tests)
     resolve_scan_timeout,
     send_scan_time_limit_trace,
 )
+from injector_common.target_completion import TargetCompletion
 from injector_common.targets import Targets
 from injector_common.traces import send_per_target_traces
 from nuclei.configuration.config_loader import ConfigLoader
@@ -517,9 +518,12 @@ class OpenAEVNuclei:
                 execution_result_outputs
             )
 
-        self.helper.api.inject.execution_callback(
-            inject_id=msg_data.inject_id, data=callback_data
-        )
+        TargetCompletion.of(
+            self.helper,
+            msg_data.inject_id,
+            msg_data.target_results,
+            label="nuclei scan",
+        ).complete(callback_data)
 
         if pre_execute_fail_flag:
             return
