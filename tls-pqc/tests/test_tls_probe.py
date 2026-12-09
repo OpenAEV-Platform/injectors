@@ -89,6 +89,15 @@ class TestParseHandshake(unittest.TestCase):
         self.assertEqual(session["cipher"], "ECDHE-RSA-AES128-GCM-SHA256")
         self.assertEqual(session["group"], "X25519")
 
+    def test_tls13_classical_peer_temp_key(self):
+        stdout = (
+            "Peer Temp Key: X25519, 253 bits\n"
+            "New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n"
+        )
+        session = module.parse_handshake(stdout)
+        self.assertEqual(session["version"], "TLSv1.3")
+        self.assertEqual(session["group"], "X25519")
+
     def test_failed_handshake_has_no_cipher(self):
         self.assertIsNone(module.parse_handshake(FAILED)["cipher"])
         self.assertFalse(module.handshake_succeeded(failed()))
