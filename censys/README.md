@@ -178,16 +178,29 @@ domain and returns the hosts Censys knows for it, as OpenAEV assets.
 
 | Field                                   | Description                                                                                     |
 |-----------------------------------------|-------------------------------------------------------------------------------------------------|
-| Seed domain(s)                          | Mandatory, comma-separated, e.g. `example.com`.                                                 |
+| Seed domain(s)                          | Comma-separated, e.g. `example.com`. When set, it is searched whatever the target type; when empty, the targets give the seed domains. |
+| Type of targets                         | `manual` (default), `assets` or `asset-groups`. Read only when the seed domain field is empty.  |
+| Domains (`targets`)                     | Manual mode: comma-separated domains. IP addresses are skipped, never searched as a domain.     |
+| Targeted assets / asset groups          | Assets mode: the host names of the assets are the seed domains (assets without a host name, or with a host name that is not a domain, are skipped). |
 | Organization                            | Optional: also match the certificates whose subject organization is this value.                 |
 | Auto-Create assets                      | Off by default. On: the in-scope hosts are sent as `found_assets` and OpenAEV creates them.     |
 | Also create out-of-scope assets         | Off by default, read only with Auto-Create assets on: out-of-scope hosts are created too, tagged `pqc-scope:to-confirm`. |
+
+An inject saved before the target selector existed (only the seed domain set, no type of targets) runs exactly as
+before. With no seed domain and no target, the inject fails with a message saying a seed domain is required.
+
+**Chained scenarios.** The seed domain can come from the scenario scope instead of being typed again in the action:
+add the domain once as a manual allowlist rule of the scope (e.g. `filigran.io`), leave the seed domain and **Domains**
+fields of the action empty, and keep the type of targets on `manual`. The scenario fills the `targets` field of each
+run with one target of its scope (or, when that target matched an existing endpoint, switches the run to that asset),
+and the injector searches it. A run whose only target is an IP address searches nothing and says so in its message.
 
 The query matches the seed in the host DNS names, the reverse DNS names and the names of the certificates the host
 presents (`host.dns.names`, `host.dns.reverse_dns.names`, `host.services.cert.names`), plus the certificate subject
 organization when one is given.
 
-**Scope guard.** A host is in scope when one of its names is the seed domain or a subdomain of it (`example.com`,
+**Scope guard.** The scope is the seed domains actually searched (the seed domain field, or the domains taken from the
+targets). A host is in scope when one of its names is the seed domain or a subdomain of it (`example.com`,
 `www.example.com`); a look-alike such as `example.com.evil.io` or `notexample.com` is not. Only in-scope hosts become
 assets by default, one asset per in-scope name with every IP Censys gave for it, tagged `source:censys.io` and
 `pqc-scope:in-scope`. Out-of-scope hosts (a shared CDN, a certificate that also names another domain) are listed in
@@ -213,6 +226,10 @@ and size, issuer, negotiated TLS version); the `tls-pqc` injector then checks ea
 The host and certificate search contracts do not target OpenAEV assets. The "target" of every inject is the Censys search query provided in the
 `query` field, so there is no asset / asset-group / manual selector and no target-property mapping. Scope the search
 with the Censys query syntax instead.
+
+The domain discovery contract has a target selector (`manual`, `assets`, `asset-groups`) and the standard manual
+`targets` field, so a chained scenario can give it its seed domain (see [Domain discovery](#domain-discovery)). The
+seed domain field, when set, always wins.
 
 ## Behavior
 

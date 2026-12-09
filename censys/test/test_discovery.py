@@ -80,7 +80,8 @@ class ContractTest(TestCase):
         )
         content = json.loads(contracts[DOMAIN_DISCOVERY_CONTRACT]["contract_content"])
         fields = {f["key"]: f for f in content["fields"]}
-        self.assertTrue(fields["domain"]["mandatory"])
+        # Optional: empty, the seed domains come from the targets.
+        self.assertFalse(fields["domain"]["mandatory"])
         # Off by default: nothing is created unless the user ticks the box.
         self.assertFalse(fields["auto_create_assets"]["defaultValue"])
         self.assertFalse(fields["create_out_of_scope_assets"]["defaultValue"])

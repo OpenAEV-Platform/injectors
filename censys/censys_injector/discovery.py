@@ -10,13 +10,84 @@ confirm" so a dynamic asset group can keep them away from active checks.
 """
 
 import ipaddress
+import re
 from typing import Dict, List, Optional, Tuple
 
-from injector_common.scope import in_scope, is_hostname, normalize_name
+from censys_injector.contracts_censys import (
+    ASSET_GROUPS_SELECTOR,
+    ASSETS_SELECTOR,
+    DOMAIN_KEY,
+    MANUAL_SELECTOR,
+)
+
+from injector_common.constants import TARGET_SELECTOR_KEY, TARGETS_KEY
+from injector_common.scope import (
+    in_scope,
+    is_hostname,
+    is_ip,
+    normalize_name,
+    parse_domains,
+)
+from injector_common.targets import Targets
 
 SOURCE_TAG = "source:censys.io"
 IN_SCOPE_TAG = "pqc-scope:in-scope"
 TO_CONFIRM_TAG = "pqc-scope:to-confirm"
+
+
+def seed_domains(
+    content: Dict, assets: Optional[List[Dict]] = None
+) -> Tuple[List[str], List[str]]:
+    """The seed domains of a domain discovery and the targets skipped.
+
+    The ``domain`` field wins when it is set, whatever the target selector, so
+    an inject saved before the selector existed runs as before. Else the seeds
+    are the targets: the domains of the manual ``targets`` field (what a
+    chained scenario fills from its scope), or the host names of the targeted
+    assets. An IP address is skipped, never searched as a domain; so is an
+    asset without a host name or with a host name that is not a domain.
+
+    Raises ValueError on a ``domain`` or manual target that is not a domain
+    name, and when no field gives any value."""
+    domains = parse_domains(content.get(DOMAIN_KEY), required=False)
+    if domains:
+        return domains, []
+
+    selector = Targets.selector_value(content.get(TARGET_SELECTOR_KEY))
+    skipped: List[str] = []
+    if selector in (ASSETS_SELECTOR, ASSET_GROUPS_SELECTOR):
+        for asset in assets or []:
+            label = asset.get("asset_name") or asset.get("asset_id") or "unknown"
+            name = normalize_name(asset.get("asset_hostname"))
+            if not name:
+                skipped.append(f"asset {label} (no host name)")
+            elif is_ip(name):
+                skipped.append(f"{name} (IP address)")
+            else:
+                try:
+                    found = parse_domains(name, required=False)
+                except ValueError:
+                    skipped.append(f"{name} (not a domain name)")
+                    continue
+                domains += [d for d in found if d not in domains]
+    elif not selector or selector == MANUAL_SELECTOR:
+        raw = content.get(TARGETS_KEY)
+        values = raw if isinstance(raw, list) else re.split(r"[,\s]+", raw or "")
+        for value in values:
+            value = (value or "").strip() if isinstance(value, str) else ""
+            if not value:
+                continue
+            if is_ip(value):
+                skipped.append(f"{value} (IP address)")
+                continue
+            domains += [d for d in parse_domains(value) if d not in domains]
+
+    if not domains and not skipped:
+        raise ValueError(
+            "A seed domain is required: set the seed domain field, or give "
+            "domains as the targets (in a chained scenario, the scenario scope)"
+        )
+    return domains, skipped
 
 
 def build_query(
