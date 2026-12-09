@@ -21,6 +21,7 @@ OpenAEV - optionally creating assets from the results.
     - [Docker Deployment](#docker-deployment)
     - [Manual Deployment](#manual-deployment)
   - [Usage](#usage)
+    - [Chained scenarios](#chained-scenarios)
   - [Inject contracts](#inject-contracts)
   - [Target selection](#target-selection)
   - [Behavior](#behavior)
@@ -133,12 +134,27 @@ fill the contract's own input fields:
 | Critical Ports and Exposed Admin Interface  | **Port**, **Hostname**, Organization              | Port default `20,21,22,23,25,53,80,110,111,135,139,143,443,445,993,995,1723,3306,3389,5900,8080` |
 | CVE Enumeration                             | **Hostname**, Organization                        | -                                                                                |
 | CVE Specific Watchlist                      | **Vulnerability**, **Hostname**, Organization     | -                                                                                |
-| Domain Discovery                            | **Hostname**, Organization                        | -                                                                                |
+| Domain Discovery                            | Hostname, Domains (`targets`), Organization       | Hostname wins; empty, the Domains are queried (see [Chained scenarios](#chained-scenarios)) |
 | IP Enumeration                              | **IP**                                            | -                                                                                |
 | Custom Query                                | **Custom Query**                                  | Manual targets only                                                              |
 
 When the Organization field is left empty, the organization is derived from each hostname; otherwise the value is applied
 to all hostnames.
+
+### Chained scenarios
+
+In a chained scenario, the seed domain of a Domain Discovery can come from the scenario scope instead of being typed
+again in the action: add the domain once as a manual allowlist rule of the scope (e.g. `filigran.io`), set the action to
+manual targets and leave both its **Hostname** and **Domains** fields empty. The scenario fills the standard manual
+targets field (key `targets`) of each run with one target of its scope, and the injector queries that domain.
+
+- **Hostname** wins when it is set: an existing inject keeps querying its hostname, whatever the targets.
+- Otherwise the domains of the **Domains** (`targets`) field are queried, comma-separated. IP addresses there (an IP of
+  the scope or of the scenario pool) are logged and skipped, never queried as a domain; a run whose only target is an
+  IP address queries nothing and says so in its report.
+- When the scope target matched an existing endpoint, the scenario switches the run to that asset: the asset hostname
+  is queried, as in assets mode.
+- With neither a hostname nor a domain, the run fails with a message naming both fields.
 
 ## Inject contracts
 
@@ -177,7 +193,8 @@ Targets can come from OpenAEV assets or from manual input, selected per inject:
 The resolved hostnames or IP addresses are not scanned directly; they are used as the value of the Shodan filter for the
 chosen contract (hostname-based contracts use the hostnames, IP Enumeration uses the IP addresses). Asset groups are
 expanded with the shared `injector_common` pagination helper. In manual mode, the values come from the contract's own
-fields instead (hostname, IP, vulnerability, custom query, etc.).
+fields instead (hostname, IP, vulnerability, custom query, etc.); Domain Discovery also reads the standard `targets`
+field when its hostname is empty (see [Chained scenarios](#chained-scenarios)).
 
 When "Auto-Create assets" is enabled, the injector extracts hostnames, IPs and platform information from the Shodan
 responses, deduplicates them (by hostname, platform and architecture) and returns them as structured assets.

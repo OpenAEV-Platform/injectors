@@ -1,3 +1,4 @@
+import ipaddress
 from typing import Any, Union
 from urllib.parse import quote_plus, urljoin
 
@@ -23,6 +24,15 @@ from shodan.models import (
 )
 
 LOG_PREFIX = "[SHODAN_CLIENT_API]"
+
+
+def _is_ip(value: str) -> bool:
+    """True when the value is an IPv4 or IPv6 address (brackets allowed)."""
+    try:
+        ipaddress.ip_address(value.strip().strip("[]"))
+    except ValueError:
+        return False
+    return True
 
 
 class ShodanClientAPI:
@@ -268,6 +278,8 @@ class ShodanClientAPI:
         This method resolves the targets depending on the target selector:
         - If `manual`, it validates that all required fields in the contract are provided in `inject_content`.
           If the contract is a `custom_query`, it directly processes the custom query.
+          If the contract has a fallback domains field (domain discovery) and its target field is empty, the
+          domains of that fallback field are queried instead.
         - If `automatic`, it selects the targets based on the `target_property_selector` and `target_field`.
 
         Once targets are resolved, the method invokes `_process_request` to query Shodan
@@ -286,6 +298,15 @@ class ShodanClientAPI:
         required_fields = contract_http_definition.required_fields
 
         if target_selector == "manual":
+            fallback_field = contract_http_definition.fallback_domains_field
+            if fallback_field and not getattr(inject_content, target_field, None):
+                return self._process_fallback_domains(
+                    inject_content,
+                    target_field,
+                    fallback_field,
+                    contract_http_definition,
+                )
+
             for required_field in required_fields:
                 field = getattr(inject_content, required_field, None)
                 if field in (None, "", []):
@@ -354,6 +375,70 @@ class ShodanClientAPI:
             filters_template=contract_http_definition.filters,
         )
 
+    def _process_fallback_domains(
+        self,
+        inject_content: InjectContentType,
+        target_field: str,
+        fallback_field: str,
+        contract_http_definition: ContractHTTPDefinition,
+    ) -> dict[str, Any]:
+        """Query the domains of the fallback field when the target field is empty.
+
+        A chained scenario sets the seed domain in its scope and fills the
+        standard manual targets field with it: one domain, or an IP address of
+        the scenario that a domain discovery cannot use. IP addresses are logged
+        and skipped, never queried as a domain.
+
+        Args:
+            inject_content (InjectContentType): Object containing information injected by the user.
+            target_field (str): The field left empty (e.g. ``hostname``).
+            fallback_field (str): The field whose domains are queried instead (``targets``).
+            contract_http_definition (ContractHTTPDefinition): Object containing the definition of the selected contract.
+
+        Returns:
+            dict[str, Any]: The results of the Shodan search, with no data when
+                every target was an IP address.
+
+        Raises:
+            MissingRequiredFieldError: Raised when both fields are empty.
+        """
+        values = getattr(inject_content, fallback_field, None) or []
+        if not values:
+            self.helper.injector_logger.error(
+                f"{LOG_PREFIX} - No domain to query: both fields are empty.",
+                {"fields": [target_field, fallback_field]},
+            )
+            raise MissingRequiredFieldError(
+                f"{LOG_PREFIX} - No domain to query: set the '{target_field}' field "
+                f"or give the domains in '{fallback_field}' (in a chained scenario, "
+                f"the scenario scope)."
+            )
+
+        domains = []
+        skipped_ips = []
+        for value in values:
+            if _is_ip(value):
+                skipped_ips.append(value)
+            elif value not in domains:
+                domains.append(value)
+
+        if skipped_ips:
+            self.helper.injector_logger.info(
+                f"{LOG_PREFIX} - IP addresses skipped: a domain discovery queries domains only.",
+                {"skipped_ips": skipped_ips},
+            )
+        if not domains:
+            return {"targets": [], "data": [], "skipped_ips": skipped_ips}
+
+        results: dict[str, Any] = self._process_request(
+            raw_input=domains,
+            request_api=ShodanRestAPI.SEARCH_SHODAN,
+            filters_template=contract_http_definition.filters,
+        )
+        if skipped_ips:
+            results["skipped_ips"] = skipped_ips
+        return results
+
     def _get_contract_http_definition(
         self, inject_content: InjectContentType
     ) -> ContractHTTPDefinition:
@@ -383,6 +468,7 @@ class ShodanClientAPI:
         contract_http_definitions = {
             "domain_discovery": ContractHTTPDefinition(
                 required_fields=["hostname"],
+                fallback_domains_field="targets",
                 filters={
                     **hostname_and_org_filters,
                 },

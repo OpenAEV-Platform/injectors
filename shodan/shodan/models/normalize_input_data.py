@@ -38,7 +38,15 @@ class ContractFieldsCommon(InjectContent):
 
 class DomainDiscovery(ContractFieldsCommon):
     contract: Literal["domain_discovery"]
-    pass
+    # Optional: when empty, the domains of the manual targets are queried.
+    hostname: list[str] = []
+    # The standard manual targets field, filled by a chained scenario from its
+    # scope (one domain, or an IP address the discovery skips).
+    targets: list[str] = []
+
+    @field_validator("targets", mode="before")
+    def parse_targets(cls, values: str | list[str] | None) -> list[str]:
+        return _parse_values(values or [])
 
 
 class CVEEnumeration(ContractFieldsCommon):

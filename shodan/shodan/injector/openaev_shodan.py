@@ -83,9 +83,20 @@ class ShodanInjector:
         # Data Section External API
         results_data = results.get("data")
 
+        # Targets a domain discovery skipped (IP addresses given as targets)
+        data_sections_config = [inject_content, targets]
+        skipped_ips = results.get("skipped_ips")
+        if skipped_ips:
+            data_sections_config.append(
+                {
+                    "skipped_targets": f"{', '.join(skipped_ips)} "
+                    f"(IP addresses: a domain discovery queries domains only)"
+                }
+            )
+
         rendering_output_message = self.utils.generate_output_message(
             output_trace_config=contract_output_trace_config,
-            data_sections_config=[inject_content, targets],
+            data_sections_config=data_sections_config,
             data_sections_info=[data_sections_info],
             data_sections_external_api=results_data,
             auto_create_assets=inject_content.get("auto_create_assets", None),

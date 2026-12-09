@@ -42,5 +42,8 @@ class FilterDefinition(BaseModel):
 
 class ContractHTTPDefinition(BaseModel):
     target_field: str = Field(default="hostname")
+    # Manual mode: the field whose domains are queried when target_field is
+    # empty. IP addresses in it are skipped, never queried as a domain.
+    fallback_domains_field: str | None = Field(default=None)
     required_fields: list[str]
     filters: dict[str, FilterDefinition] | None = Field(default=None)
