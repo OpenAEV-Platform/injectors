@@ -167,7 +167,6 @@ class OpenAEVNmap:
             ],
             start,
             completion=completion,
-            run_status=result.get("status"),
         )
         if skipped:
             # A skipped asset is a partial result: the completion says how many and

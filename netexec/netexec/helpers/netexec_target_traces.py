@@ -15,9 +15,22 @@ def target_traces(stdout: str, targets: list[str]) -> dict[str, TargetTrace]:
     """What NetExec said about each target, matched on the IP or hostname column."""
     lines_by_host = _lines_by_host(stdout)
     return {
-        target: _target_trace(target, lines_by_host.get(target.lower(), []))
+        target: _target_trace(target, _lines_of(target, lines_by_host))
         for target in targets
     }
+
+
+def _lines_of(target: str, lines_by_host: dict[str, list[str]]) -> list[str]:
+    """NetExec prints the NetBIOS name of an FQDN target: its first label, cut to 15
+    characters (FILESERVER-PROD for fileserver-production.corp.local)."""
+    host = target.lower()
+    if host in lines_by_host:
+        return lines_by_host[host]
+    is_ip = host.replace(".", "").isdigit() or ":" in host
+    if is_ip:
+        return []
+    short_name = host.split(".")[0]
+    return lines_by_host.get(short_name) or lines_by_host.get(short_name[:15], [])
 
 
 def _lines_by_host(stdout: str) -> dict[str, list[str]]:

@@ -15,6 +15,7 @@ from pyoaev.signatures.models import ExecutionDetails
 
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
+from injector_common.outcomes import send_skipped_asset_traces
 from injector_common.scan_budget import (  # noqa: F401 (re-exported for tests)
     DEFAULT_SCAN_TIMEOUT,
     SCAN_TIMEOUT_FIELD,
@@ -518,12 +519,20 @@ class OpenAEVNuclei:
                 execution_result_outputs
             )
 
-        TargetCompletion.of(
+        completion = TargetCompletion.of(
             self.helper,
             msg_data.inject_id,
             msg_data.target_results,
             label="nuclei scan",
-        ).complete(callback_data)
+        )
+        send_skipped_asset_traces(
+            self.helper,
+            msg_data.inject_id,
+            Targets.skipped_of(msg_data.target_results),
+            start,
+            completion=completion,
+        )
+        completion.complete(callback_data)
 
         if pre_execute_fail_flag:
             return

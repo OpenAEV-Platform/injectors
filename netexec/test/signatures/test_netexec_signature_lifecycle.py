@@ -245,7 +245,9 @@ class SignatureLifecycleTest(TestCase):
             ),
             [
                 ("asset-1", "command_execution"),
+                ("asset-1", "command_execution"),
                 ("asset-1", "complete"),
+                ("asset-2", "command_execution"),
                 ("asset-2", "command_execution"),
                 ("asset-2", "complete"),
             ],

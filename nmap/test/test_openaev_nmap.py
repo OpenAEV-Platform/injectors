@@ -315,7 +315,7 @@ class TestOpenAEVNmap(unittest.TestCase):
             ],
         )
         for c in target_calls:
-            self.assertEqual(c.kwargs["data"]["execution_action"], "complete")
+            self.assertEqual(c.kwargs["data"]["execution_action"], "command_execution")
 
     @patch.object(module, "run_nmap")
     @patch.object(module.Targets, "build_execution_message")

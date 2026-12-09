@@ -13,7 +13,8 @@ _LINE_PREFIX = re.compile(
 # Authentication confirmation:
 #   [+] domain\user:secret   or   [+] domain\user:secret (Pwn3d!)
 _AUTH_LINE = re.compile(r"\[\+\]\s+\S+\\\S+:\S+")
-_CREDENTIALS = re.compile(r"\S+\\\S+:\S+")
+# The tried credentials after the result mark, with or without a domain.
+_CREDENTIALS = re.compile(r"^(\[[-+]\]\s+)\S+:\S+")
 
 
 def parse_line(raw: str) -> tuple[str, str, str, str]:
@@ -42,4 +43,4 @@ def is_error_line(rest: str) -> bool:
 
 
 def mask_credentials(rest: str) -> str:
-    return _CREDENTIALS.sub("***", rest)
+    return _CREDENTIALS.sub(r"\1***", rest)

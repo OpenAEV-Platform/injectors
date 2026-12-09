@@ -239,10 +239,13 @@ class TestProcessMessage(unittest.TestCase):
                 for t in traces
             ],
             [
+                ("command_execution", module.ExecutionStatus.WARNING, "asset-off"),
+                ("command_execution", module.ExecutionStatus.EXECUTED, "asset-web"),
+                ("command_execution", module.ExecutionStatus.WARNING, "asset-db"),
+                ("command_execution", module.ExecutionStatus.WARNING),
+                ("complete", module.ExecutionStatus.WARNING, "asset-db"),
                 ("complete", module.ExecutionStatus.WARNING, "asset-off"),
                 ("complete", module.ExecutionStatus.EXECUTED, "asset-web"),
-                ("complete", module.ExecutionStatus.WARNING, "asset-db"),
-                ("command_execution", module.ExecutionStatus.WARNING),
             ],
         )
         self.assertEqual(
@@ -278,7 +281,10 @@ class TestProcessMessage(unittest.TestCase):
         )
         self.assertEqual(
             [(o.resolution.asset_id, o.status, o.scanned) for o in outcomes],
-            [("asset-1", module.ExecutionStatus.WARNING, True), ("asset-2", module.ExecutionStatus.WARNING, False)],
+            [
+                ("asset-1", module.ExecutionStatus.WARNING, True),
+                ("asset-2", module.ExecutionStatus.WARNING, False),
+            ],
         )
         self.assertEqual(
             outcomes[0].describe(),

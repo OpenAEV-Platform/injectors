@@ -2,15 +2,14 @@ import json
 import time
 from typing import Dict
 
-from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
-
-from injector_common.dump_config import intercept_dump_argument
-from injector_common.target_completion import TargetCompletion
-
 from ai_redteam import marker as marker_mod
 from ai_redteam.configuration.config_loader import ConfigLoader
 from ai_redteam.engines import build_registry, contract_engine_map
 from ai_redteam.targets.target_resolver import resolve_targets
+from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
+
+from injector_common.dump_config import intercept_dump_argument
+from injector_common.target_completion import TargetCompletion
 
 
 class OpenAEVAiRedTeam:
@@ -90,12 +89,9 @@ class OpenAEVAiRedTeam:
             )
 
         logger.info(f"Invoking engine '{engine_key}' run() for inject {inject_id}...")
-        completion = TargetCompletion(
-            self.helper,
-            inject_id,
-            [t.asset_id for t in targets],
-            label="AI red-team",
-        )
+        # The resolver drops group members it cannot run on, so the assets the platform
+        # sent are unknown here: the run keeps its single global complete.
+        completion = TargetCompletion(self.helper, inject_id, [], label="AI red-team")
         results = []
         for target in targets:
             # Monotonic clock: this is a self-contained elapsed measurement, so it must not

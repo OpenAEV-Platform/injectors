@@ -197,17 +197,15 @@ def send_target_outcome_traces(
     start: float,
     *,
     completion: Optional[TargetCompletion] = None,
-    run_status: Optional[str] = None,
 ) -> None:
     """One trace per asset-backed target with its outcome, scoped to the asset through
     ``execution_context_identifiers`` so the platform lists it under that target. A
     target without an asset (manual target) gets a trace only when it was not scanned;
-    its other outcomes are in the global counts. Through ``completion``, an asset's trace
-    is its result, unless the run failed: then the run's single ERROR complete stays.
+    its other outcomes are in the global counts. Through ``completion``, it gives the
+    asset's result.
     """
     logger = helper.injector_logger
-    if completion is None or run_status == ExecutionStatus.ERROR:
-        completion = _traces_only(helper, inject_id)
+    completion = completion or _traces_only(helper, inject_id)
     sent = 0
     for outcome in outcomes or []:
         asset_id = outcome.resolution.asset_id

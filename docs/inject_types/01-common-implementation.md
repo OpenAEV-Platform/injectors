@@ -406,9 +406,9 @@ Statuses and actions come from `pyoaev.signatures.types` (`ExecutionStatus`, `In
 
 The platform closes the inject once every asset it sent (skipped ones included) has its own `complete`, as for agents. `TargetCompletion` handles it:
 
-- `completion.send_target_trace(target, trace, duration)`: the result of one target, read from the tool's output. Its first trace becomes that asset's `complete`.
-- `completion.complete(callback_data)`: the global output goes as `command_execution`; every asset still open gets the run's status.
-- A failed run (ERROR) keeps one global ERROR `complete`. Pass `run_status` to `send_target_outcome_traces` instead of deciding it in the injector.
+- `completion.send_target_trace(target, trace, duration)`: the result of one target, read from the tool's output, sent at once as an intermediate trace. Send skipped assets through `send_skipped_asset_traces(..., completion=completion)`.
+- `completion.complete(callback_data)`: the global output (with the findings) goes first as `command_execution`, then one `complete` per asset with the status of its first trace, or the run's status.
+- A failed run (ERROR) keeps one global ERROR `complete`.
 - Without any asset (manual targets only), `complete` sends the global `complete` as before.
 
 Read the tool's output per target in its own file (e.g. `netexec/helpers/netexec_target_traces.py`), not in the findings parser.

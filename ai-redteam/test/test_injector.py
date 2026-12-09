@@ -103,7 +103,7 @@ class OpenAEVAiRedTeamTest(TestCase):
         self.assertEqual(len(target_calls), 1)
         data = target_calls[0].kwargs["data"]
         self.assertEqual(data["execution_context_identifiers"], ["asset-42"])
-        self.assertEqual(data["execution_action"], "complete")
+        self.assertEqual(data["execution_action"], "command_execution")
         self.assertEqual(data["execution_status"], "SUCCESS")
         self.assertEqual(data["execution_message"], "[VULNERABLE] leaked marker")
         # Duration is this target's own engine-run time, measured per target

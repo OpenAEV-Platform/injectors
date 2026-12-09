@@ -16,6 +16,7 @@ from injector_common.constants import TARGET_PROPERTY_SELECTOR_KEY, TARGET_SELEC
 from injector_common.data_helpers import DataHelpers
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
+from injector_common.outcomes import send_skipped_asset_traces
 from injector_common.target_completion import TargetCompletion
 from injector_common.targets import TargetProperty, Targets
 from injector_common.traces import send_per_target_traces
@@ -345,6 +346,13 @@ class OpenAEVNetExecInjector:
 
             completion = TargetCompletion.of(
                 self.helper, inject_id, target_results, label="NetExec"
+            )
+            send_skipped_asset_traces(
+                self.helper,
+                inject_id,
+                Targets.skipped_of(target_results),
+                start,
+                completion=completion,
             )
             if result["success"]:
                 duration = callback_data["execution_duration"]

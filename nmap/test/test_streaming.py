@@ -169,7 +169,7 @@ class TestStreamingInjector(unittest.TestCase):
             (at, d)
             for at, d in times
             if d.get("execution_context_identifiers")
-            and d["execution_action"] == "complete"
+            and d["execution_action"] == "command_execution"
         ]
         by_asset = {d["execution_context_identifiers"][0]: (at, d) for at, d in traces}
         self.assertEqual(len(traces), 4)

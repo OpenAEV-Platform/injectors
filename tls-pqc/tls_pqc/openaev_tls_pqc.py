@@ -473,7 +473,6 @@ class OpenAEVTlsPqc:
             outcomes,
             start,
             completion=completion,
-            run_status=callback_data["execution_status"],
         )
         callback_data["execution_action"] = "complete"
         callback_data["execution_duration"] = int(time.time() - start)
