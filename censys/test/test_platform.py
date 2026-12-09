@@ -126,7 +126,8 @@ class PlatformClientTest(TestCase):
         self.assertEqual(
             result.outputs["hosts"], ["192.0.2.10", "192.0.2.11", "198.51.100.7"]
         )
-        self.assertEqual(result.outputs["ports"], [22, 80, 443, 8443])
+        self.assertNotIn("ports", result.outputs)
+        self.assertIn("4 open service(s)", result.message)
         first = mock_post.call_args_list[0]
         self.assertEqual(first.args[0], f"{PLATFORM_BASE_URL}/v3/global/search/query")
         self.assertEqual(first.kwargs["headers"]["Authorization"], "Bearer censys_pat")
@@ -158,6 +159,20 @@ class PlatformClientTest(TestCase):
         note = result.outputs["tls_findings"][0]
         self.assertEqual(note["asset_id"], ["asset-www"])
         self.assertIn("leaf key RSA 2048", note["name"])
+        self.assertEqual(
+            result.outputs["ports_scan"],
+            [
+                {
+                    "host": "192.0.2.10",
+                    "port": 443,
+                    "service": "http",
+                    "asset_id": ["asset-www"],
+                },
+                {"host": "192.0.2.11", "port": 8443, "service": "unknown"},
+                {"host": "192.0.2.11", "port": 22, "service": "unknown"},
+                {"host": "198.51.100.7", "port": 80, "service": "unknown"},
+            ],
+        )
 
     @patch("censys_injector.client.censys_client.requests.post")
     def test_no_organization_sends_no_parameter(self, mock_post):

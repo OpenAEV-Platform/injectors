@@ -18,6 +18,7 @@ from censys_injector.discovery import (
     certificate_entries,
     discover,
     host_names,
+    ports_scan,
 )
 from censys_injector.openaev_censys import is_checked, run_domain_discovery
 
@@ -97,8 +98,17 @@ class ContractTest(TestCase):
         )
         self.assertEqual(
             [o["field"] for o in content["outputs"]],
-            ["hosts", "ports", "tls_posture", "exposures", "tls_findings"],
+            ["hosts", "ports_scan", "tls_posture", "exposures", "tls_findings"],
         )
+
+    def test_open_ports_are_ports_scan_never_bare_ports(self):
+        for contract in CensysContracts.build_contract():
+            content = json.loads(contract["contract_content"])
+            types = {o["field"]: o["type"] for o in content["outputs"]}
+            self.assertNotIn("ports", types)
+            self.assertNotIn("port", types.values())
+            if contract["contract_id"] != CERT_SEARCH_CONTRACT:
+                self.assertEqual(types["ports_scan"], "portscan")
 
 
 class DiscoveryTest(TestCase):
@@ -131,7 +141,7 @@ class DiscoveryTest(TestCase):
         outputs, names = discover(HITS, ["example.com"])
         self.assertEqual(names, ["api.example.com", "example.com", "www.example.com"])
         self.assertEqual(outputs["hosts"], ["1.2.3.4", "1.2.3.5"])
-        self.assertEqual(outputs["ports"], [443, 8443])
+        self.assertNotIn("ports", outputs)
         self.assertEqual(
             [a["name"] for a in outputs["found_assets"]],
             ["api.example.com", "example.com", "www.example.com"],
@@ -153,6 +163,34 @@ class DiscoveryTest(TestCase):
         )
         self.assertTrue(outputs["certificates"][0].startswith("1.2.3.4:443 sha256 fp1"))
         self.assertIn("key RSA 2048", outputs["certificates"][0])
+
+    def test_two_hosts_on_22_give_two_findings_each_on_its_asset(self):
+        records = [
+            {"ip": "192.0.2.1", "services": [{"port": 22, "protocol": "SSH"}]},
+            {
+                "ip": "192.0.2.2",
+                "services": [
+                    {"port": 22, "service_name": "SSH"},
+                    {"port": 22, "protocol": "SSH"},
+                    {"port": "not a port"},
+                ],
+            },
+            {"ip": "not an ip", "services": [{"port": 80}]},
+        ]
+        findings = ports_scan(records, {"192.0.2.1": ["a1"], "192.0.2.2": ["a2"]})
+        self.assertEqual(
+            findings,
+            [
+                {"host": "192.0.2.1", "port": 22, "service": "ssh", "asset_id": ["a1"]},
+                {"host": "192.0.2.2", "port": 22, "service": "ssh", "asset_id": ["a2"]},
+            ],
+        )
+
+    def test_ports_scan_without_asset_leaves_asset_id_out(self):
+        findings = ports_scan([{"ip": "192.0.2.1", "services": [{"port": 443}]}])
+        self.assertEqual(
+            findings, [{"host": "192.0.2.1", "port": 443, "service": "unknown"}]
+        )
 
     def test_out_of_scope_assets_only_on_request_and_tagged(self):
         outputs, _ = discover(HITS, ["example.com"], create_out_of_scope=True)
@@ -204,6 +242,40 @@ class RunDomainDiscoveryTest(TestCase):
         )
         self.assertFalse(result.success)
         self.assertIn("domain discovery failed", result.message)
+
+    def test_ports_scan_per_in_scope_host_linked_to_its_asset(self):
+        hits = HITS + [
+            {
+                "ip": "1.2.3.6",
+                "dns": {"names": ["mail.example.com"]},
+                "services": [{"port": 22, "protocol": "SSH"}],
+            }
+        ]
+        lookup = MagicMock(
+            return_value={"www.example.com": ["a-www"], "mail.example.com": ["a-mail"]}
+        )
+        result = run_domain_discovery(
+            self.client(hits), {"domain": "example.com"}, lookup
+        )
+        self.assertEqual(
+            result.outputs["ports_scan"],
+            [
+                {
+                    "host": "1.2.3.4",
+                    "port": 443,
+                    "service": "unknown",
+                    "asset_id": ["a-www"],
+                },
+                {"host": "1.2.3.5", "port": 8443, "service": "unknown"},
+                {
+                    "host": "1.2.3.6",
+                    "port": 22,
+                    "service": "ssh",
+                    "asset_id": ["a-mail"],
+                },
+            ],
+        )
+        self.assertNotIn("ports", result.outputs)
 
     def test_checkbox_values(self):
         self.assertTrue(is_checked(True))

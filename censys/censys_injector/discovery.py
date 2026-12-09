@@ -196,8 +196,10 @@ def discover(
 ) -> Tuple[Dict[str, list], List[str]]:
     """Split the hosts of a domain discovery by scope.
 
-    Returns the structured outputs (``found_assets``, ``hosts``, ``ports``,
-    ``certificates``, ``out_of_scope``) and the in-scope host names. One asset
+    Returns the structured outputs (``found_assets``, ``hosts``,
+    ``certificates``, ``out_of_scope``) and the in-scope host names. The open
+    ports are not here: they are ``ports_scan`` findings, one per host and
+    service, built by :func:`ports_scan` with the asset ids of the hosts. One asset
     per in-scope name, its IPs merged across hits. A host without an in-scope
     name is listed in ``out_of_scope`` as 'ip (names)' and is an asset only when
     ``create_out_of_scope`` is set, tagged "to confirm"."""
@@ -205,7 +207,6 @@ def discover(
     out_scope_ips: Dict[str, set] = {}
     out_of_scope: List[str] = []
     hosts: List[str] = []
-    ports: set = set()
     certificates: List[str] = []
     origin = "seed " + ", ".join(domains)
 
@@ -218,9 +219,6 @@ def discover(
         if scoped:
             if ip not in hosts and ipaddress.ip_address(ip).version == 4:
                 hosts.append(ip)
-            for service in hit.get("services") or []:
-                if service.get("port"):
-                    ports.add(int(service["port"]))
             for entry in certificate_entries(hit):
                 certificates.append(_certificate_line(entry))
             for name in scoped:
@@ -245,11 +243,61 @@ def discover(
     outputs = {
         "found_assets": found_assets,
         "hosts": hosts,
-        "ports": sorted(ports),
         "certificates": certificates,
         "out_of_scope": out_of_scope,
     }
     return outputs, sorted(in_scope_ips)
+
+
+def _service_name(service: Dict) -> str:
+    """The service Censys names on a port, lower case: the Platform API
+    ``protocol`` (``HTTP``, ``SSH``), else the legacy ``service_name`` or
+    ``extended_service_name``; ``unknown`` when Censys names none."""
+    for key in ("protocol", "service_name", "extended_service_name"):
+        value = service.get(key)
+        if isinstance(value, str) and value.strip() and value.upper() != "UNKNOWN":
+            return value.strip().lower()
+    return "unknown"
+
+
+def _port(value) -> Optional[int]:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return None
+    return port if 0 < port < 65536 else None
+
+
+def ports_scan(
+    records: List[Dict], asset_ids: Optional[Dict[str, List[str]]] = None
+) -> List[Dict]:
+    """One PortsScan finding ``{host, port, service, asset_id}`` per host and
+    open port of the records, as an Nmap scan reports them: the platform keys
+    the finding on ``host:port (service)`` and attaches it to the asset(s) of
+    ``asset_id``, so two hosts exposing 22 give two findings, each on its own
+    asset. *asset_ids* maps an IP to the OpenAEV asset ids of its host names;
+    a host with no known asset carries no ``asset_id`` and stays unlinked."""
+    asset_ids = asset_ids or {}
+    findings: List[Dict] = []
+    seen: set = set()
+    for record in records:
+        ip = record.get("ip")
+        if not _is_ip(ip):
+            continue
+        for service in record.get("services") or []:
+            port = _port(service.get("port"))
+            if port is None or (ip, port) in seen:
+                continue
+            seen.add((ip, port))
+            finding: Dict = {
+                "host": ip,
+                "port": port,
+                "service": _service_name(service),
+            }
+            if asset_ids.get(ip):
+                finding["asset_id"] = asset_ids[ip]
+            findings.append(finding)
+    return findings
 
 
 def _certificate_line(entry: Dict) -> str:

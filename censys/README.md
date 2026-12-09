@@ -148,9 +148,9 @@ outputs.
 
 | Contract                   | Censys records read     | Outputs                                                      |
 |----------------------------|-------------------------|-------------------------------------------------------------|
-| Censys - Host search       | `host_v1`               | `hosts` (matching IPv4 addresses), `ports` (distinct ports), `tls_posture`, `exposures`, `tls_findings` |
+| Censys - Host search       | `host_v1`               | `hosts` (matching IPv4 addresses), `ports_scan` (one finding per host and open port), `tls_posture`, `exposures`, `tls_findings` |
 | Censys - Certificate search| `certificate_v1`        | `certificates` (matching SHA-256 fingerprints)              |
-| Censys - Domain discovery  | `host_v1`               | `found_assets` (assets), `hosts`, `ports`, `certificates`, `out_of_scope`, `tls_posture`, `exposures`, `tls_findings` |
+| Censys - Domain discovery  | `host_v1`               | `found_assets` (assets), `hosts`, `ports_scan`, `certificates`, `out_of_scope`, `tls_posture`, `exposures`, `tls_findings` |
 
 Results are paginated: the injector follows `next_page_token` up to `max_pages` pages (with `per_page` results per
 page, at most 100) to bound credit usage on broad queries.
@@ -200,7 +200,7 @@ Outputs:
 |----------------|--------|----------------------------------------------------------------------------------------------------------|
 | `found_assets` | asset  | The endpoints to create (sent only with Auto-Create assets on): name, hostname, IPs, tags.               |
 | `hosts`        | IPv4   | The IPv4 addresses of the in-scope hosts.                                                                |
-| `ports`        | port   | The distinct ports their services expose.                                                                |
+| `ports_scan`   | portscan | One finding per in-scope host and open port, `{host, port, service, asset_id}` as Nmap reports them: `host:port (service)`, attached to the asset(s) whose hostname is one of the host's names (none on the first discovery, before the assets exist). |
 | `certificates` | text   | One line per TLS service: `ip:port sha256 <fingerprint>, signature <algorithm>, key <type> <size>, issuer <dn>, <TLS version>` (each part present when Censys returned it). |
 | `out_of_scope` | text   | The hosts held out of scope, to confirm.                                                                 |
 | `tls_posture`, `exposures`, `tls_findings` | text, cve, vulnerability | The TLS posture of the in-scope hosts and its verdict (see [TLS posture and verdict](#tls-posture-and-verdict)). |
@@ -221,7 +221,7 @@ flowchart LR
     O[OpenAEV inject] -->|job via RabbitMQ| I(Censys injector)
     I -->|POST /v3/global/search/query| S[Censys Platform API]
     S -->|paginated hits| I
-    I -->|hosts + ports + TLS posture / certificates| O
+    I -->|hosts + ports_scan + TLS posture / certificates| O
 ```
 
 On each job the injector acknowledges reception, reads the search query from the inject, calls the Censys Platform API
