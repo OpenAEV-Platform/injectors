@@ -53,7 +53,7 @@ _PROTOCOL = re.compile(r"^\s*Protocol\s*:\s*(\S+)", re.MULTILINE)
 _NEW_LINE = re.compile(r"^New,\s*(\S+),\s*Cipher is\s*(\S+)", re.MULTILINE)
 _CIPHER = re.compile(r"^\s*Cipher\s*:\s*(\S+)", re.MULTILINE)
 _GROUP = re.compile(r"^\s*Negotiated TLS1\.3 group:\s*(\S+)", re.MULTILINE)
-_TEMP_KEY = re.compile(r"^Server Temp Key:\s*([^,\n]+)", re.MULTILINE)
+_TEMP_KEY = re.compile(r"^(?:Server|Peer) Temp Key:\s*([^,\n]+)", re.MULTILINE)
 _NO_CIPHER = "(NONE)"
 
 # The kind of each finding line.
@@ -234,6 +234,7 @@ def parse_handshake(stdout: str) -> Dict[str, Optional[str]]:
 
     OpenSSL 3.5 prints 'Negotiated TLS1.3 group: X25519MLKEM768' for TLS 1.3;
     older layouts and TLS 1.2 give the group in 'Server Temp Key: X25519, 253
+    bits', and a TLS 1.3 session on a classical group in 'Peer Temp Key: X25519, 253
     bits'. A failed handshake reports 'Cipher is (NONE)'.
     """
     version = _first(_PROTOCOL, stdout)
