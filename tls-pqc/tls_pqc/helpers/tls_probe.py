@@ -10,12 +10,17 @@ offers the hybrid group X25519MLKEM768):
    versions the server accepts. TLS 1.0 and 1.1 need security level 0 on the
    client side, or OpenSSL 3 refuses to offer them at all.
 
+A handshake whose connection fails (timeout, refused, reset) is retried: it says
+nothing about the versions. If it still fails, the endpoint is not assessed rather
+than reported without the version it could not check.
+
 No application data is ever sent.
 """
 
 import re
+import time
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from tls_pqc.contracts.tls_pqc_constants import CLIENT_GROUPS, HYBRID_GROUP
 from tls_pqc.helpers.certificate_analyzer import (
@@ -28,6 +33,7 @@ from tls_pqc.helpers.certificate_analyzer import (
 from tls_pqc.helpers.openssl_runner import (
     HandshakeResult,
     Runner,
+    is_connection_failure,
     run_s_client,
     s_client_args,
 )
@@ -39,6 +45,9 @@ TLS_VERSIONS = {
     "TLSv1.3": ["-tls1_3"],
 }
 LEGACY_VERSIONS = ("TLSv1.0", "TLSv1.1")
+# Attempts of a handshake whose connection fails, and the pause before each retry.
+CONNECTION_ATTEMPTS = 3
+RETRY_DELAYS = (1.0, 3.0)
 
 _PROTOCOL = re.compile(r"^\s*Protocol\s*:\s*(\S+)", re.MULTILINE)
 _NEW_LINE = re.compile(r"^New,\s*(\S+),\s*Cipher is\s*(\S+)", re.MULTILINE)
@@ -268,25 +277,23 @@ def probe_endpoint(
     asset_id: Optional[str] = None,
     timeout: float = 10.0,
     runner: Runner = run_s_client,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> EndpointReport:
     """Every handshake of one endpoint, in order: main, then one per version."""
     report = EndpointReport(host=host, port=port, asset_id=asset_id)
 
-    main = runner(
-        s_client_args(
-            host, port, server_name, ["-groups", CLIENT_GROUPS, "-showcerts"]
-        ),
-        timeout,
-    )
+    def handshake(extra: List[str]) -> HandshakeResult:
+        return _handshake(
+            runner, s_client_args(host, port, server_name, extra), timeout, sleep
+        )
+
+    main = handshake(["-groups", CLIENT_GROUPS, "-showcerts"])
     if not handshake_succeeded(main):
         report.error = _error_of(main)
+        if is_connection_failure(main):
+            return report
         # A server may still accept an older version only: check them before
         # calling the endpoint unreachable.
-        report.accepted_versions = _accepted_versions(
-            host, port, server_name, timeout, runner
-        )
-        if not report.accepted_versions:
-            return report
     else:
         session = parse_handshake(main.stdout)
         report.negotiated_version = session["version"]
@@ -294,24 +301,34 @@ def probe_endpoint(
         report.negotiated_group = session["group"]
         report.hybrid_pqc = (session["group"] or "").upper() == HYBRID_GROUP.upper()
         report.certificates = analyze_chain(split_pem_chain(main.stdout))
-        report.accepted_versions = _accepted_versions(
-            host, port, server_name, timeout, runner
-        )
+    accepted = []
+    for version, flags in TLS_VERSIONS.items():
+        result = handshake(flags)
+        if handshake_succeeded(result):
+            accepted.append(version)
+        elif is_connection_failure(result):
+            report.error = f"{version} not checked: {_error_of(result)}"
+            return report
+    report.accepted_versions = accepted
+    if not accepted and not handshake_succeeded(main):
+        return report
     report.reachable = True
     report.error = None
     return report
 
 
-def _accepted_versions(
-    host: str,
-    port: int,
-    server_name: Optional[str],
-    timeout: float,
+def _handshake(
     runner: Runner,
-) -> List[str]:
-    accepted = []
-    for version, flags in TLS_VERSIONS.items():
-        result = runner(s_client_args(host, port, server_name, flags), timeout)
-        if handshake_succeeded(result):
-            accepted.append(version)
-    return accepted
+    args: List[str],
+    timeout: float,
+    sleep: Callable[[float], None],
+) -> HandshakeResult:
+    """One handshake, run again while its connection fails, at most
+    CONNECTION_ATTEMPTS times."""
+    result = runner(args, timeout)
+    for delay in RETRY_DELAYS[: CONNECTION_ATTEMPTS - 1]:
+        if not is_connection_failure(result):
+            break
+        sleep(delay)
+        result = runner(args, timeout)
+    return result

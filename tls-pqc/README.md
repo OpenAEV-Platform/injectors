@@ -133,6 +133,10 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
   notes (Text, no severity): they never fail the expectation. RSA 2048 is a note, not a weakness: it resists
   classical attacks and a certificate signature cannot be forged after the fact.
 - An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict.
+- A handshake whose connection fails (timeout, refused, reset) says nothing about the server's TLS: it is retried
+  twice, after 1 s and 3 s. If it still fails, the endpoint has no verdict, rather than one computed without it.
+  The injector runs at most 8 handshakes at a time, across all its injects, so a large run does not overload a
+  shared front end.
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
 `asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.

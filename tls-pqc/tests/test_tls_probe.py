@@ -1,9 +1,15 @@
 import unittest
 
-import tls_pqc.helpers.tls_probe as module
 from cryptography.hazmat.primitives.asymmetric import ec
+
 from tests.certs import chain, ec_key, rsa_key
-from tls_pqc.helpers.openssl_runner import HandshakeResult, s_client_args
+
+import tls_pqc.helpers.tls_probe as module
+from tls_pqc.helpers.openssl_runner import (
+    HandshakeResult,
+    is_connection_failure,
+    s_client_args,
+)
 
 # s_client 3.5 output of a TLS 1.3 session that negotiated the hybrid group.
 TLS13_HYBRID = """CONNECTED(00000003)
@@ -41,6 +47,10 @@ def ok(stdout):
 
 def failed(stderr="tlsv1 alert protocol version"):
     return HandshakeResult(returncode=1, stdout=FAILED, stderr="error:" + stderr)
+
+
+def no_sleep(_delay):
+    pass
 
 
 class FakeRunner:
@@ -159,14 +169,62 @@ class TestProbeEndpoint(unittest.TestCase):
 
     def test_unreachable_endpoint(self):
         runner = FakeRunner(failed("connect:errno=111"), set())
+        delays = []
 
-        report = module.probe_endpoint("10.0.0.1", 443, runner=runner)
+        report = module.probe_endpoint(
+            "10.0.0.1", 443, runner=runner, sleep=delays.append
+        )
 
         self.assertFalse(report.reachable)
         self.assertFalse(report.pqc_ready)
         self.assertEqual(
             report.findings(),
             ["10.0.0.1:443: TLS handshake failed (error:connect:errno=111)"],
+        )
+        # The refused connection is retried, then no version is checked.
+        self.assertEqual(len(runner.calls), module.CONNECTION_ATTEMPTS)
+        self.assertEqual(delays, [1.0, 3.0])
+
+    def test_connection_failures_are_retried(self):
+        leaf, ca = chain(ec_key(ec.SECP384R1), ec_key(ec.SECP384R1))
+        ready = ok(TLS13_HYBRID.format(chain=leaf + ca))
+        refused = failed("BIO_connect:Connection refused")
+        answers = {"-showcerts": [refused, ready], "-tls1_3": [refused, ready]}
+
+        def answer(args, timeout):
+            for flag, queue in answers.items():
+                if flag in args:
+                    return queue.pop(0) if len(queue) > 1 else queue[0]
+            return ready if "-tls1_2" in args else ok(FAILED)
+
+        report = module.probe_endpoint(
+            "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.pqc_ready)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2", "TLSv1.3"])
+
+    def test_version_left_unchecked_is_not_assessed(self):
+        # The front end accepts the main and TLS 1.2 handshakes but keeps refusing
+        # the TLS 1.3 one: that says nothing about TLS 1.3, so no verdict.
+        main = ok(TLS12_CLASSICAL.format(chain=""))
+
+        def answer(args, timeout):
+            if "-tls1_3" in args:
+                return HandshakeResult(
+                    returncode=-1, stdout="", stderr="", timed_out=True
+                )
+            return main if "-tls1_2" in args or "-showcerts" in args else ok(FAILED)
+
+        report = module.probe_endpoint(
+            "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertFalse(report.reachable)
+        self.assertEqual(report.exposures(), [])
+        self.assertEqual(
+            report.findings(),
+            ["busy.test:443: TLS handshake failed (TLSv1.3 not checked: timed out)"],
         )
 
     def test_legacy_only_endpoint_is_reachable(self):
@@ -201,3 +259,21 @@ class TestSClientArgs(unittest.TestCase):
         self.assertEqual(
             args[:4], ["openssl", "s_client", "-connect", "[2001:db8::1]:443"]
         )
+
+
+class TestIsConnectionFailure(unittest.TestCase):
+    def test_refused_reset_and_timed_out_connections(self):
+        for stderr in (
+            "error:8000006F:system library:BIO_connect:Connection refused",
+            "connect:errno=111",
+            "read:errno=104",
+        ):
+            self.assertTrue(is_connection_failure(failed(stderr)), stderr)
+        self.assertTrue(
+            is_connection_failure(
+                HandshakeResult(returncode=-1, stdout="", stderr="", timed_out=True)
+            )
+        )
+
+    def test_a_refused_version_is_a_tls_answer(self):
+        self.assertFalse(is_connection_failure(failed("tlsv1 alert protocol version")))
