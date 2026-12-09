@@ -210,7 +210,7 @@ class SignatureLifecycleTest(TestCase):
         """
         Given an inject targeting two asset-backed endpoints
         When process_message runs the batched NetExec command
-        Then each asset gets a start trace, then its own complete, as with agents.
+        Then each asset gets its result trace, then its own complete, as with agents.
         """
         injector = self._make_injector()
         data, _ = _build_data(["10.0.0.1", "10.0.0.2"])
@@ -245,9 +245,7 @@ class SignatureLifecycleTest(TestCase):
             ),
             [
                 ("asset-1", "command_execution"),
-                ("asset-1", "command_execution"),
                 ("asset-1", "complete"),
-                ("asset-2", "command_execution"),
                 ("asset-2", "command_execution"),
                 ("asset-2", "complete"),
             ],

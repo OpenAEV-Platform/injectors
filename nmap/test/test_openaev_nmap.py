@@ -25,12 +25,10 @@ class TestOpenAEVNmap(unittest.TestCase):
 
     @patch.object(module.NmapOutputParser, "xmlparse")
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_xmlparse,
         m_configloader,
@@ -56,21 +54,6 @@ class TestOpenAEVNmap(unittest.TestCase):
             message_data.scan_options,
             defaults=injector.tuning_defaults(),
         )
-        m_build_execution_message.assert_called_once_with(
-            selector_key=message_data.selector_key,
-            data=message_data.raw_data,
-            command_args=m_build_args.return_value,
-            target_results=message_data.target_results,
-        )
-        m_helper.return_value.api.inject.execution_callback.assert_any_call(
-            inject_id=message_data.inject_id,
-            data={
-                "execution_message": m_build_execution_message.return_value,
-                "execution_status": "INFO",
-                "execution_duration": ANY,
-                "execution_action": "command_execution",
-            },
-        )
         m_subprocess_run.assert_called_once_with(
             m_build_args.return_value,
             timeout=ANY,
@@ -87,12 +70,10 @@ class TestOpenAEVNmap(unittest.TestCase):
 
     @patch.object(module.NmapOutputParser, "xmlparse")
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution_reports_missed_targets_as_warning(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_xmlparse,
         m_configloader,
@@ -205,9 +186,7 @@ class TestOpenAEVNmap(unittest.TestCase):
             ],
         )
         self.assertEqual(result["status"], "WARNING")
-        self.assertIn("2 of 3 assets skipped", result["message"])
-        # The command execution message carries the summary too.
-        self.assertIn("2 of 3 assets skipped", traces[0]["execution_message"])
+        self.assertNotIn("skipped", result["message"])
 
     @patch.object(module, "run_nmap")
     @patch.object(module.NmapCommandBuilder, "build_args")
@@ -233,19 +212,17 @@ class TestOpenAEVNmap(unittest.TestCase):
         )
         self.assertEqual(
             [t["execution_status"] for t in traces],
-            ["INFO", "INFO", "INFO", "EXECUTED"],
+            ["INFO", "EXECUTED"],
         )
         self.assertEqual(result["status"], "EXECUTED")
         self.assertNotIn("skipped", result["message"])
 
     @patch.object(module.NmapOutputParser, "xmlparse")
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution_emits_per_target_traces(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_xmlparse,
         m_configloader,
@@ -282,12 +259,8 @@ class TestOpenAEVNmap(unittest.TestCase):
         injector.nmap_execution(1, message_data)
 
         calls = m_helper.return_value.api.inject.execution_callback.call_args_list
-        # The progress trace states the target count and the platform threshold.
-        progress = calls[1].kwargs["data"]
-        self.assertEqual(progress["execution_status"], "INFO")
-        self.assertIn("3 target(s)", progress["execution_message"])
-        self.assertIn(
-            "inject.execution.threshold.minutes", progress["execution_message"]
+        self.assertEqual(
+            calls[0].kwargs["data"]["execution_message"], "nmap scan started"
         )
         target_calls = [
             c for c in calls if c.kwargs["data"].get("execution_context_identifiers")
@@ -318,12 +291,10 @@ class TestOpenAEVNmap(unittest.TestCase):
             self.assertEqual(c.kwargs["data"]["execution_action"], "command_execution")
 
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution_nonzero_exit_with_report_keeps_results(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_configloader,
         m_helper,
@@ -360,12 +331,10 @@ class TestOpenAEVNmap(unittest.TestCase):
         self.assertIn("nmap exited with code 1", result["message"])
 
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution_nonzero_exit_without_report_raises(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_configloader,
         m_helper,
@@ -388,12 +357,10 @@ class TestOpenAEVNmap(unittest.TestCase):
         self.assertEqual(ctx.exception.stderr, b"QUITTING!")
 
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_execution_nonzero_exit_empty_report_is_error(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_configloader,
         m_helper,
@@ -890,12 +857,10 @@ class TestOpenAEVNmap(unittest.TestCase):
     @patch.object(module, "SignatureManager")
     @patch.object(module, "build_network_configs")
     @patch.object(module, "run_nmap")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module.NmapCommandBuilder, "build_args")
     def test_openaev_nmap_inject_deleted_before_scan_aborts(
         self,
         m_build_args,
-        m_build_execution_message,
         m_subprocess_run,
         m_build_network_configs,
         m_signaturemanager,
@@ -905,9 +870,7 @@ class TestOpenAEVNmap(unittest.TestCase):
         m_msgdata,
         _,
     ):
-        # The inject is deleted after the command_execution callback: the progress
-        # trace sent before the scan answers 404. nmap must not run, no outcome
-        # trace is sent, one abort line is logged and nothing escapes.
+        # The started trace sent before the scan answers 404: nmap must not run.
         m_helper.return_value.injector_logger = MagicMock()
         m_helper.return_value.api = MagicMock()
         # A readable platform threshold: no fallback ERROR line in this test.
@@ -922,15 +885,12 @@ class TestOpenAEVNmap(unittest.TestCase):
         message_data.inject_id = "inject-id"
         message_data.get_targets.return_value = ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
         m_msgdata.return_value = message_data
-        injector.helper.api.inject.execution_callback.side_effect = [
-            None,  # global command_execution trace
-            _not_found(),  # progress trace, before the scan
-        ]
+        injector.helper.api.inject.execution_callback.side_effect = [_not_found()]
 
         injector.process_message({"injection": {"inject_id": "inject-id"}})
 
         m_subprocess_run.assert_not_called()
-        self.assertEqual(injector.helper.api.inject.execution_callback.call_count, 2)
+        self.assertEqual(injector.helper.api.inject.execution_callback.call_count, 1)
         m_signaturemanager.return_value.send_signatures.assert_not_called()
         injector.helper.injector_logger.warning.assert_called_once_with(
             "inject inject-id deleted, aborting"

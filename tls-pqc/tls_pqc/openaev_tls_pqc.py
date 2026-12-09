@@ -42,6 +42,7 @@ from injector_common.outcomes import (
     MAX_TRACE_MESSAGE_LENGTH,
     NOT_SCANNED,
     TargetOutcome,
+    send_scan_started_trace,
     send_skipped_asset_traces,
     send_target_outcome_traces,
 )
@@ -432,8 +433,8 @@ class OpenAEVTlsPqc:
             completion=completion,
         )
         limit = self.scan_time_limit_for(None)
-        send_scan_time_limit_trace(
-            self.helper, msg_data.inject_id, limit, DEPLOYMENT_VARIABLE, start
+        send_scan_started_trace(
+            self.helper, msg_data.inject_id, label="TLS check", start=start
         )
 
         outcomes: List[AssetReadiness] = []
@@ -443,6 +444,10 @@ class OpenAEVTlsPqc:
                 probe_timeout=self.probe_timeout_for(msg_data),
                 deadline=start + limit.seconds,
             )
+            if result.get("not_checked"):
+                send_scan_time_limit_trace(
+                    self.helper, msg_data.inject_id, limit, DEPLOYMENT_VARIABLE, start
+                )
             outcomes = asset_outcomes(
                 result.get("by_asset") or {}, msg_data.target_results
             )

@@ -10,7 +10,7 @@ from injector_common.outcomes import (
     NOT_SCANNED,
     TargetOutcome,
     build_global_message,
-    send_scan_progress_trace,
+    send_scan_started_trace,
     send_target_outcome_traces,
     summarize_outcomes,
 )
@@ -177,36 +177,14 @@ class SendTracesTest(TestCase):
         self.assertEqual(self.helper.api.inject.execution_callback.call_count, 1)
         self.helper.injector_logger.error.assert_not_called()
 
-    def test_progress_trace_404_raises_inject_gone(self):
+    def test_started_trace_404_raises_inject_gone(self):
         self.helper.api.inject.execution_callback.side_effect = _NotFound()
         with self.assertRaises(InjectGoneError):
-            send_scan_progress_trace(
-                self.helper, "inject-1", 3, label="nmap scan", start=0
-            )
+            send_scan_started_trace(self.helper, "inject-1", label="nmap scan", start=0)
         self.helper.injector_logger.error.assert_not_called()
 
-    def test_progress_trace(self):
-        send_scan_progress_trace(
-            self.helper, "inject-1", 120, label="nmap scan", start=0
-        )
+    def test_started_trace(self):
+        send_scan_started_trace(self.helper, "inject-1", label="nmap scan", start=0)
         data = self.helper.api.inject.execution_callback.call_args.kwargs["data"]
         self.assertEqual(data["execution_status"], "INFO")
-        self.assertIn("120 target(s)", data["execution_message"])
-        self.assertIn("inject.execution.threshold.minutes", data["execution_message"])
-
-    def test_progress_trace_states_no_threshold_value(self):
-        # The platform setting may differ from its default: the trace never
-        # claims a value the injector cannot read.
-        send_scan_progress_trace(
-            self.helper, "inject-1", 120, label="nmap scan", start=0
-        )
-        message = self.helper.api.inject.execution_callback.call_args.kwargs["data"][
-            "execution_message"
-        ]
-        self.assertNotIn("default", message)
-        self.assertNotRegex(message, r"\(\s*\d+\s*\)")
-        self.assertIn("timeout trace states the minutes applied", message)
-
-    def test_no_progress_trace_without_targets(self):
-        send_scan_progress_trace(self.helper, "inject-1", 0, label="nmap scan", start=0)
-        self.helper.api.inject.execution_callback.assert_not_called()
+        self.assertEqual(data["execution_message"], "nmap scan started")

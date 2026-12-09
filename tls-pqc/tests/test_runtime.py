@@ -240,6 +240,7 @@ class TestProcessMessage(unittest.TestCase):
             ],
             [
                 ("command_execution", module.ExecutionStatus.WARNING, "asset-off"),
+                ("command_execution", module.ExecutionStatus.INFO),
                 ("command_execution", module.ExecutionStatus.EXECUTED, "asset-web"),
                 ("command_execution", module.ExecutionStatus.WARNING, "asset-db"),
                 ("command_execution", module.ExecutionStatus.WARNING),
@@ -253,17 +254,17 @@ class TestProcessMessage(unittest.TestCase):
             "off-03: not scanned, no seen IP (target property seen_ip)",
         )
         self.assertEqual(
-            traces[1]["execution_message"],
+            traces[2]["execution_message"],
             "web.test (asset web-01): post-quantum ready (web.test:443); "
             "verdict: not vulnerable; web.test:443 TLSv1.3, "
             "group X25519MLKEM768, chain none",
         )
         self.assertTrue(
-            traces[2]["execution_message"].startswith(
+            traces[3]["execution_message"].startswith(
                 "192.0.2.2 (asset db-02): not post-quantum ready (192.0.2.2:443); "
                 "verdict: not assessed (TLS handshake failed); 192.0.2.2:443 "
             ),
-            traces[2]["execution_message"],
+            traces[3]["execution_message"],
         )
 
     def test_asset_outcomes(self):

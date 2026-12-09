@@ -269,35 +269,19 @@ def send_skipped_asset_traces(
     return sent
 
 
-def send_scan_progress_trace(
+def send_scan_started_trace(
     helper: OpenAEVInjectorHelper,
     inject_id: str,
-    target_count: int,
     *,
     label: str,
     start: float,
 ) -> None:
-    """INFO trace before a batch run: how many targets it covers, and the platform
-    timeout a long run may hit (a result sent after it is recorded, but the inject
-    keeps the timed-out error status).
-
-    The injector does not know the threshold the platform applies (environment,
-    Settings > Parameters or configuration default), so the trace names the setting
-    and never a value: the platform's own timeout trace states the minutes applied."""
-    if target_count <= 0:
-        return
+    """INFO trace before the run; a deleted inject aborts it there."""
     try:
         helper.api.inject.execution_callback(
             inject_id=inject_id,
             data={
-                "execution_message": (
-                    f"{label}: {target_count} target(s) in one run. The platform "
-                    f"finalizes an inject still running after the {THRESHOLD_SETTING} "
-                    "minutes set on the platform as timed out (its timeout trace "
-                    "states the minutes applied); a result sent later is recorded "
-                    "but the inject stays in error. For a large group, check that "
-                    "setting or split the group."
-                ),
+                "execution_message": f"{label} started",
                 "execution_status": ExecutionStatus.INFO,
                 "execution_duration": int(time.time() - start),
                 "execution_action": "command_execution",

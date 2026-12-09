@@ -16,10 +16,12 @@ from injector_common.constants import TARGET_PROPERTY_SELECTOR_KEY, TARGET_SELEC
 from injector_common.data_helpers import DataHelpers
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
-from injector_common.outcomes import send_skipped_asset_traces
+from injector_common.outcomes import (
+    send_scan_started_trace,
+    send_skipped_asset_traces,
+)
 from injector_common.target_completion import TargetCompletion
 from injector_common.targets import TargetProperty, Targets
-from injector_common.traces import send_per_target_traces
 from netexec.configuration.config_loader import ConfigLoader
 from netexec.contracts import parse_contract_id
 from netexec.helpers.netexec_command_builder import (
@@ -40,25 +42,6 @@ _SENSITIVE_KEYS = {"password", "hash", "key_file", "username", "domain"}
 def _redact_content(content: dict) -> dict:
     """Return a shallow copy with sensitive values masked."""
     return {k: "***" if k in _SENSITIVE_KEYS else v for k, v in content.items()}
-
-
-_CREDENTIAL_FLAGS = {"-u", "-p", "-H", "-d", "--key-file"}
-
-
-def _redact_cmd(cmd: list[str]) -> list[str]:
-    """Return a copy of cmd with credential values replaced by '***'."""
-    redacted = []
-    skip_next = False
-    for arg in cmd:
-        if skip_next:
-            redacted.append("***")
-            skip_next = False
-        elif arg in _CREDENTIAL_FLAGS:
-            redacted.append(arg)
-            skip_next = True
-        else:
-            redacted.append(arg)
-    return redacted
 
 
 class OpenAEVNetExecInjector:
@@ -150,31 +133,7 @@ class OpenAEVNetExecInjector:
             extra_args=extra_args,
         )
 
-        callback_data = {
-            "execution_message": Targets.build_execution_message(
-                selector_key=selector_key,
-                data=parsed_data,
-                command_args=_redact_cmd(cmd),
-            ),
-            "execution_status": "INFO",
-            "execution_duration": int(time.time() - start),
-            "execution_action": "command_execution",
-        }
-
-        self.helper.api.inject.execution_callback(
-            inject_id=inject_id,
-            data=callback_data,
-        )
-
-        # Per-target traces so each asset-backed endpoint's result view shows the
-        # run reached it; the batched run only sends a global callback otherwise.
-        send_per_target_traces(
-            self.helper,
-            inject_id,
-            target_results.ip_to_asset_id_map,
-            label="NetExec",
-            start=start,
-        )
+        send_scan_started_trace(self.helper, inject_id, label="NetExec", start=start)
 
         output_file = parsed_data.get("output_file") if parsed_data else None
         spider_output_dir = (

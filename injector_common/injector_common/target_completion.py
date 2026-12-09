@@ -118,7 +118,7 @@ class TargetCompletion:
         for asset_id in sorted(self._asset_ids):
             trace = TargetTrace(
                 self._statuses.get(asset_id, callback_data["execution_status"]),
-                f"{self._label} finished on this target",
+                f"{self._label}: result recorded for this asset",
             )
             try:
                 self._send(
