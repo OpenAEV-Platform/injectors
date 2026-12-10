@@ -1,10 +1,8 @@
 import unittest
 
-from cryptography.hazmat.primitives.asymmetric import ec
-
-from tests.certs import chain, ec_key, rsa_key
-
 import tls_pqc.helpers.tls_probe as module
+from cryptography.hazmat.primitives.asymmetric import ec
+from tests.certs import chain, ec_key, rsa_key
 from tls_pqc.helpers.openssl_runner import (
     HandshakeResult,
     is_connection_failure,
