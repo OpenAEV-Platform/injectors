@@ -44,6 +44,25 @@ def _redact_content(content: dict) -> dict:
     return {k: "***" if k in _SENSITIVE_KEYS else v for k, v in content.items()}
 
 
+_CREDENTIAL_FLAGS = {"-u", "-p", "-H", "-d", "--key-file"}
+
+
+def _redact_cmd(cmd: list[str]) -> list[str]:
+    """Return a copy of cmd with credential values replaced by '***'."""
+    redacted = []
+    skip_next = False
+    for arg in cmd:
+        if skip_next:
+            redacted.append("***")
+            skip_next = False
+        elif arg in _CREDENTIAL_FLAGS:
+            redacted.append(arg)
+            skip_next = True
+        else:
+            redacted.append(arg)
+    return redacted
+
+
 class OpenAEVNetExecInjector:
     def __init__(self):
         self.config = OpenAEVConfigHelper.from_configuration_object(
@@ -133,7 +152,13 @@ class OpenAEVNetExecInjector:
             extra_args=extra_args,
         )
 
-        send_scan_started_trace(self.helper, inject_id, label="NetExec", start=start)
+        send_scan_started_trace(
+            self.helper,
+            inject_id,
+            label="NetExec",
+            start=start,
+            command_args=_redact_cmd(cmd),
+        )
 
         output_file = parsed_data.get("output_file") if parsed_data else None
         spider_output_dir = (
