@@ -132,10 +132,14 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
 - A certificate sound today but classical (RSA 2048, ECDSA P-256, a CA on P-256) and TLS 1.3 missing are migration
   notes (Text, no severity): they never fail the expectation. RSA 2048 is a note, not a weakness: it resists
   classical attacks and a certificate signature cannot be forged after the fact.
-- An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict.
+- An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict. An asset none of
+  whose endpoints got one gets no result from this security platform: its expectation is not scored not vulnerable.
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
-`asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.
+`asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable. When no endpoint of the
+inject was reached, the injector leaves the `exposures` output out, so OpenAEV scores no asset. In an inject where some
+endpoints were reached, OpenAEV still scores the assets not reached as not vulnerable: target one asset per inject (as
+a chained run does) to keep them unscored.
 
 ## Security platform
 
@@ -170,10 +174,11 @@ for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_c
 "unreachable": [...], "details": [...]}}`.
 
 Each tested asset also gets one execution trace on that asset, `EXECUTED` when every endpoint of the asset was checked
-and is post-quantum ready, `WARNING` otherwise. It names the verdict and, per endpoint, the negotiated protocol, the
+and is post-quantum ready, `WARNING` when it got a verdict otherwise, `ERROR` when it got none (OpenAEV reads a
+successful trace as a completed test, and would score the asset not vulnerable). It names the verdict and, per endpoint, the negotiated protocol, the
 key exchange group and the certificate chain keys, e.g. `web.example.com (asset web-01): post-quantum ready
 (web.example.com:443); verdict: not vulnerable; web.example.com:443 TLSv1.3, group X25519MLKEM768, chain RSA 2048,
-RSA 2048`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
+RSA 2048`. An asset with no target value gets its `ERROR` trace before the check; a manual target gets
 no asset trace.
 
 Kinds: `no hybrid key exchange`, `legacy protocol` (exposures); `weak certificate` (weakness); `no TLS 1.3`,

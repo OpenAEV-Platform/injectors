@@ -1,7 +1,7 @@
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 from pyoaev.signatures import (
@@ -246,17 +246,22 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
         "not_checked": [endpoint_label(e) for e in not_checked],
         "by_asset": by_asset,
     }
+    outputs = {
+        FINDINGS_FIELD: findings,
+        WEAKNESSES_FIELD: weaknesses,
+        EXPOSURES_FIELD: exposures,
+        PQC_READY_FIELD: ready,
+        ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
+    }
+    if not reachable:
+        # OpenAEV scores every asset of the inject "Not vulnerable" once the
+        # CVE output is present, even empty: nothing reached, no verdict.
+        del outputs[EXPOSURES_FIELD]
     return {
         "message": message,
         "status": status,
         "by_asset": by_asset,
-        "outputs": {
-            FINDINGS_FIELD: findings,
-            WEAKNESSES_FIELD: weaknesses,
-            EXPOSURES_FIELD: exposures,
-            PQC_READY_FIELD: ready,
-            ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
-        },
+        "outputs": outputs,
     }
 
 
@@ -297,11 +302,24 @@ class AssetReadiness(TargetOutcome):
 
     @property
     def status(self) -> ExecutionStatus:
-        return (
-            ExecutionStatus.EXECUTED
-            if self.state == ASSET_READY
-            else ExecutionStatus.WARNING
-        )
+        """ERROR for an asset without a verdict: the platform reads a successful
+        trace as a completed test, and would score its expectation not vulnerable."""
+        if self.state == ASSET_READY:
+            return ExecutionStatus.EXECUTED
+        return ExecutionStatus.WARNING if self.assessed else ExecutionStatus.ERROR
+
+    @property
+    def assessed(self) -> bool:
+        """False when the asset gets no verdict: nothing checked, or every
+        handshake failed without an exposure."""
+        if self.state == NOT_SCANNED:
+            return False
+        reached = [
+            endpoint
+            for endpoint in self.ready + self.not_ready
+            if endpoint not in self.unreachable
+        ]
+        return bool(self.vulnerable) or bool(reached)
 
     def describe(self) -> str:
         """E.g. 'web-01.example.com (asset web-01): post-quantum ready
@@ -322,7 +340,7 @@ class AssetReadiness(TargetOutcome):
         if self.state != NOT_SCANNED:
             if self.vulnerable:
                 verdict = f"vulnerable ({', '.join(self.vulnerable)})"
-            elif self.unreachable and not self.ready:
+            elif not self.assessed:
                 verdict = "not assessed (TLS handshake failed)"
             else:
                 verdict = "not vulnerable"
@@ -431,6 +449,7 @@ class OpenAEVTlsPqc:
             Targets.skipped_of(msg_data.target_results),
             start,
             completion=completion,
+            status=ExecutionStatus.ERROR,
         )
         limit = self.scan_time_limit_for(None)
         send_scan_started_trace(
@@ -486,6 +505,7 @@ class OpenAEVTlsPqc:
             msg_data,
             signatures,
             callback_data["execution_status"] == ExecutionStatus.ERROR,
+            {o.resolution.asset_id for o in outcomes if o.assessed},
         )
 
     def _start_signatures(self, msg_data: MessageData):
@@ -506,14 +526,37 @@ class OpenAEVTlsPqc:
             )
             return None
 
-    def _send_signatures(self, msg_data: MessageData, signatures, failed: bool):
+    def _send_signatures(
+        self,
+        msg_data: MessageData,
+        signatures,
+        failed: bool,
+        assessed_assets: Set[str],
+    ):
         """Post-execution signatures with the VULNERABILITY extra signature,
-        so each asset's 'Post-quantum ready' expectation is filled by this
-        security platform. Best-effort: a failure is logged, never raised."""
+        so the 'Post-quantum ready' expectation of each assessed asset is
+        filled by this security platform. An asset without a verdict gets
+        none: an empty signature reads as Not vulnerable. Best-effort: a
+        failure is logged, never raised."""
         if not signatures:
             return
         manager, execution, details = signatures
+        if not isinstance(execution, list):
+            execution = [execution]
         try:
+            # strict: a size mismatch fails (logged below) rather than give an
+            # asset the signature of another one or drop a target silently
+            pairs = [
+                (signature, meta)
+                for signature, meta in zip(
+                    execution, msg_data.targets_meta, strict=True
+                )
+                if meta.asset_id in assessed_assets
+            ]
+            if not pairs:
+                return
+            execution = [signature for signature, _ in pairs]
+            targets_meta = [meta for _, meta in pairs]
             manager.post_execution_updates(
                 execution_details=details,
                 execution_signatures=execution,
@@ -521,7 +564,7 @@ class OpenAEVTlsPqc:
             )
             payload = manager.build_payload(
                 execution_signatures=execution,
-                targets_meta=msg_data.targets_meta,
+                targets_meta=targets_meta,
                 expectation_types=msg_data.expectation_types,
                 extra_signatures=ExtraSignatureData(
                     vulnerability={
@@ -626,7 +669,9 @@ class OpenAEVTlsPqc:
         self.helper.api.inject.execution_reception(
             inject_id=inject_id, data={"tracking_total_count": 1}
         )
-        send_skipped_asset_traces(self.helper, inject_id, skipped, start)
+        send_skipped_asset_traces(
+            self.helper, inject_id, skipped, start, status=ExecutionStatus.ERROR
+        )
         self.helper.api.inject.execution_callback(
             inject_id=inject_id,
             data={

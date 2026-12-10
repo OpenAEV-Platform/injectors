@@ -243,11 +243,14 @@ def send_skipped_asset_traces(
     start: float,
     *,
     completion: Optional[TargetCompletion] = None,
+    status: ExecutionStatus = ExecutionStatus.WARNING,
 ) -> int:
-    """One ``WARNING`` trace per asset that got no target value (so it was never
+    """One trace of ``status`` per asset that got no target value (so it was never
     scanned), on that asset, with the reason and the target property:
     '<asset>: not scanned, <reason> (target property <selector>)'. Through
-    ``completion`` it is the asset's result. Returns the number of traces sent."""
+    ``completion`` it is the asset's result. Returns the number of traces sent. An
+    injector whose expectations are scored from its traces passes ``ERROR``: a
+    ``WARNING`` reads as a completed test."""
     logger = helper.injector_logger
     completion = completion or _traces_only(helper, inject_id)
     sent = 0
@@ -255,7 +258,7 @@ def send_skipped_asset_traces(
         try:
             completion.send_asset_trace(
                 asset.asset_id,
-                TargetTrace(ExecutionStatus.WARNING, _cap(asset.describe())),
+                TargetTrace(status, _cap(asset.describe())),
                 int(time.time() - start),
             )
             sent += 1
