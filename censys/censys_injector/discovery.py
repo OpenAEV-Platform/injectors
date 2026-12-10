@@ -12,7 +12,7 @@ confirm" so a dynamic asset group can keep them away from active checks.
 import ipaddress
 from typing import Dict, List, Optional, Tuple
 
-from injector_common.scope import in_scope, normalize_name
+from injector_common.scope import in_scope, is_hostname, normalize_name
 
 SOURCE_TAG = "source:censys.io"
 IN_SCOPE_TAG = "pqc-scope:in-scope"
@@ -75,7 +75,8 @@ def _leaf_data(service: Dict) -> Dict:
 
 def host_names(hit: Dict) -> List[str]:
     """Every name Censys gives for a host: DNS names, reverse DNS names and the
-    names of the certificates its services present, normalized, in order."""
+    names of the certificates its services present, normalized, in order, keeping
+    only the valid host names."""
     names: List[str] = []
     dns = hit.get("dns") or {}
     candidates: List[str] = list(dns.get("names") or [])
@@ -90,7 +91,9 @@ def host_names(hit: Dict) -> List[str]:
             candidates.append(common_name)
     for candidate in candidates:
         name = normalize_name(candidate)
-        if name and not _is_ip(name) and name not in names:
+        # A certificate common name can be any string ('red_server'); the
+        # platform rejects such a hostname, and the whole callback with it.
+        if is_hostname(name) and not _is_ip(name) and name not in names:
             names.append(name)
     return names
 

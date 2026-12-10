@@ -128,6 +128,30 @@ class DiscoveryTest(TestCase):
         )
         self.assertEqual(host_names(HITS[2]), ["cdn.other.net", "other.net"])
 
+    def test_host_names_drop_names_that_are_not_host_names(self):
+        hit = {
+            "ip": "203.0.113.9",
+            "dns": {"names": ["vpn.example.de"], "reverse_dns": {"names": ["a b"]}},
+            "services": [
+                {
+                    "tls": {
+                        "certificates": {
+                            "leaf_data": {
+                                "names": ["red_server", "*.example.de"],
+                                "subject": {"common_name": ["tc_appserver"]},
+                            }
+                        }
+                    }
+                }
+            ],
+        }
+        self.assertEqual(host_names(hit), ["vpn.example.de", "example.de"])
+        outputs, _ = discover([hit], ["example.com"], True)
+        self.assertCountEqual(
+            [a["extended_attributes"]["hostname"] for a in outputs["found_assets"]],
+            ["vpn.example.de", "example.de"],
+        )
+
     def test_certificate_fields_kept(self):
         entry = certificate_entries(HITS[0])[0]
         self.assertEqual(entry["fingerprint_sha256"], "fp1")
