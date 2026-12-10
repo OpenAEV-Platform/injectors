@@ -166,11 +166,27 @@ class PlatformClientTest(TestCase):
                     "host": "192.0.2.10",
                     "port": 443,
                     "service": "http",
+                    "observation": "passive",
                     "asset_id": ["asset-www"],
                 },
-                {"host": "192.0.2.11", "port": 8443, "service": "unknown"},
-                {"host": "192.0.2.11", "port": 22, "service": "unknown"},
-                {"host": "198.51.100.7", "port": 80, "service": "unknown"},
+                {
+                    "host": "192.0.2.11",
+                    "port": 8443,
+                    "service": "unknown",
+                    "observation": "passive",
+                },
+                {
+                    "host": "192.0.2.11",
+                    "port": 22,
+                    "service": "unknown",
+                    "observation": "passive",
+                },
+                {
+                    "host": "198.51.100.7",
+                    "port": 80,
+                    "service": "unknown",
+                    "observation": "passive",
+                },
             ],
         )
 

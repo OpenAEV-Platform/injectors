@@ -14,11 +14,21 @@ Only findings that satisfy the platform validators are emitted:
 
 ``asset_id`` is attached only when a match maps back to a resolved target asset,
 mirroring the netexec / ai-redteam convention of never emitting a null asset id.
+
+Shodan is a passive source: a match is what its crawler saw at the match's
+``timestamp``, not a fresh probe of the host. Every PortsScan and CVE finding
+carries ``observation: passive`` and, when the match has one, ``observed_at``
+(the crawl ``timestamp``, ISO 8601 UTC without offset), so the platform keeps
+the source's observation time as the finding's seen dates (openaev #10399).
 """
 
 import ipaddress
 
 from shodan.contracts.finding_outputs import CVE_FIELD, IPV4_FIELD, PORTS_SCAN_FIELD
+
+OBSERVED_AT = "observed_at"
+OBSERVATION = "observation"
+PASSIVE = "passive"
 
 
 class ShodanFindingsParser:
@@ -94,6 +104,15 @@ class ShodanFindingsParser:
                 if isinstance(cve_id, str):
                     yield cve_id.upper(), "Unknown"
 
+    @staticmethod
+    def _observation(element: dict) -> dict:
+        """The passive marker and, when present, the crawl time of a match."""
+        observation = {OBSERVATION: PASSIVE}
+        timestamp = element.get("timestamp")
+        if isinstance(timestamp, str) and timestamp.strip():
+            observation[OBSERVED_AT] = timestamp.strip()
+        return observation
+
     def parse(self, normalize_input_data, shodan_results: dict) -> dict:
         """Return the IPv4 / PortsScan / CVE findings for a Shodan execution."""
         targets = normalize_input_data.targets.model_dump()
@@ -110,6 +129,7 @@ class ShodanFindingsParser:
             ip_str = element.get("ip_str")
             asset_id = self._resolve_asset_id(element, ip_str, asset_map)
             host = ip_str or ""
+            observation = self._observation(element)
 
             if self._is_ipv4(ip_str) and ip_str not in ipv4_seen:
                 ipv4_seen.add(ip_str)
@@ -131,6 +151,7 @@ class ShodanFindingsParser:
                     }
                     if asset_id:
                         finding["asset_id"] = asset_id
+                    finding.update(observation)
                     ports_scan_findings.append(finding)
 
             for cve_id, severity in self._iter_cves(element.get("vulns")):
@@ -146,6 +167,7 @@ class ShodanFindingsParser:
                 finding = {"id": cve_id, "host": host, "severity": severity}
                 if asset_id:
                     finding["asset_id"] = asset_id
+                finding.update(observation)
                 cve_findings.append(finding)
 
         return {
