@@ -7,6 +7,7 @@ handshake, reads the certificates and closes. No application data is written.
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
@@ -20,7 +21,7 @@ _HANDSHAKE_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_HANDSHAKES)
 # What s_client prints when the TCP connection itself fails, before any TLS answer.
 _CONNECTION_FAILURE = re.compile(
     r"BIO_connect|connect:errno|errno=(104|110|111|113)\b|Connection (refused|reset|timed out)"
-    r"|Network is unreachable|No route to host",
+    r"|Network is unreachable|No route to host|unexpected eof while reading",
     re.IGNORECASE,
 )
 
@@ -60,9 +61,15 @@ def _connect_address(host: str, port: int) -> str:
 
 
 def run_s_client(args: List[str], timeout: float) -> HandshakeResult:
-    """Run one handshake with stdin closed, so s_client exits after it."""
-    with _HANDSHAKE_SLOTS:
-        return _run(args, timeout)
+    """Run one handshake with stdin closed, so s_client exits after it. ``timeout``
+    bounds the wait for a free slot and the handshake together."""
+    start = time.monotonic()
+    if not _HANDSHAKE_SLOTS.acquire(timeout=timeout):
+        return HandshakeResult(returncode=-1, stdout="", stderr="", timed_out=True)
+    try:
+        return _run(args, timeout - (time.monotonic() - start))
+    finally:
+        _HANDSHAKE_SLOTS.release()
 
 
 def _run(args: List[str], timeout: float) -> HandshakeResult:
@@ -88,12 +95,15 @@ def _run(args: List[str], timeout: float) -> HandshakeResult:
     )
 
 
-_CONNECTION_RESET = re.compile(r"errno=104\b|Connection reset", re.IGNORECASE)
+_CONNECTION_RESET = re.compile(
+    r"errno=104\b|Connection reset|unexpected eof while reading", re.IGNORECASE
+)
 
 
 def is_connection_reset(result: HandshakeResult) -> bool:
-    """True when the server closed the connection during the handshake: a server
-    may answer so, instead of an alert, a TLS version it does not support."""
+    """True when the server closed the connection during the handshake, by a reset
+    or an EOF: a server may answer so, instead of an alert, a TLS version it does
+    not support."""
     return not result.timed_out and bool(_CONNECTION_RESET.search(result.stderr or ""))
 
 
