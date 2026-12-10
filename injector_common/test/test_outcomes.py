@@ -188,3 +188,20 @@ class SendTracesTest(TestCase):
         data = self.helper.api.inject.execution_callback.call_args.kwargs["data"]
         self.assertEqual(data["execution_status"], "INFO")
         self.assertEqual(data["execution_message"], "nmap scan started")
+
+    def test_started_trace_carries_the_command_line(self):
+        send_scan_started_trace(
+            self.helper,
+            "inject-1",
+            label="nmap scan",
+            start=0,
+            command_args=["nmap", "-Pn", "-sT", "-p", "22", "10.0.0.1"],
+        )
+        data = self.helper.api.inject.execution_callback.call_args.kwargs["data"]
+        self.assertEqual(data["execution_status"], "INFO")
+        self.assertEqual(data["execution_action"], "command_execution")
+        self.assertEqual(
+            data["execution_message"],
+            "nmap scan started\nnmap -Pn -sT -p 22 10.0.0.1",
+        )
+        self.assertIn("nmap -Pn -sT", data["execution_message"])

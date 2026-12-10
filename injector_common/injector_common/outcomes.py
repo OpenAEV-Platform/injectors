@@ -11,7 +11,7 @@ stays in each injector; nmap is the reference implementation.
 
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional, Union
+from typing import Iterable, List, Optional, Union
 
 from pyoaev.helpers import OpenAEVInjectorHelper
 from pyoaev.signatures.types import ExecutionStatus
@@ -278,13 +278,22 @@ def send_scan_started_trace(
     *,
     label: str,
     start: float,
+    command_args: Optional[List[str]] = None,
 ) -> None:
-    """INFO trace before the run; a deleted inject aborts it there."""
+    """INFO trace before the run; a deleted inject aborts it there.
+
+    When command_args is given, the command line the injector runs is written on
+    the line after '<label> started', so the execution panel shows the command
+    (credentials must already be redacted by the caller).
+    """
+    message = f"{label} started"
+    if command_args:
+        message += "\n" + " ".join(command_args)
     try:
         helper.api.inject.execution_callback(
             inject_id=inject_id,
             data={
-                "execution_message": f"{label} started",
+                "execution_message": message,
                 "execution_status": ExecutionStatus.INFO,
                 "execution_duration": int(time.time() - start),
                 "execution_action": "command_execution",
