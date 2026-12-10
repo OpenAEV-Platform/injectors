@@ -307,6 +307,69 @@ class TestOpenAEVNuclei(unittest.TestCase):
     @patch.object(module, "ExecutionDetails")
     @patch.object(module, "SignatureManager")
     @patch.object(module, "build_network_configs")
+    def test_openaev_nuclei_process_message_mixed_cve_and_non_cve_matches(
+        self,
+        m_build_network_configs,
+        m_signaturemanager,
+        m_executiondetails,
+        m_nuclei_execution,
+        m_configloader,
+        m_confighelper,
+        m_helper,
+        m_nucleiprocess,
+        m_parser,
+        m_msgdata,
+        _,
+    ):
+        # #642: a scan matching a template without a CVE id ("cve-id": null)
+        # completes SUCCESS with every finding, the CVE ones and the others.
+        from nuclei.helpers.nuclei_output_parser import NucleiOutputParser as RealParser
+
+        m_helper.return_value.injector_logger = MagicMock()
+        m_helper.return_value.api = MagicMock()
+        injector = module.OpenAEVNuclei()
+        message_data = MagicMock()
+        message_data.inject_id = "inject-id"
+        m_msgdata.return_value = message_data
+
+        stdout = "\n".join(
+            json.dumps(line)
+            for line in [
+                {
+                    "matcher-status": True,
+                    "template-id": "CVE-2021-1234",
+                    "host": "10.0.0.5",
+                    "info": {
+                        "severity": "high",
+                        "classification": {"cve-id": ["CVE-2021-1234"]},
+                    },
+                },
+                {
+                    "matcher-status": True,
+                    "template-id": "openssh-detect",
+                    "host": "10.0.0.5",
+                    "matched-at": "10.0.0.5:22",
+                    "info": {"severity": "info", "classification": {"cve-id": None}},
+                },
+            ]
+        )
+        m_nuclei_execution.return_value = RealParser().parse(
+            stdout, {"10.0.0.5": "asset-1"}
+        )
+
+        injector.process_message(MagicMock())
+
+        data = injector.helper.api.inject.execution_callback.call_args.kwargs["data"]
+        self.assertEqual(data["execution_status"], "SUCCESS")
+        outputs = json.loads(data["execution_output_structured"])
+        self.assertEqual([c["id"] for c in outputs["cve"]], ["CVE-2021-1234"])
+        self.assertEqual(outputs["cve"][0]["asset_id"], ["asset-1"])
+        self.assertEqual(outputs["others"], ["openssh-detect [info] 10.0.0.5:22"])
+
+    @patch.object(module.OpenAEVNuclei, "nuclei_execution")
+    @patch.object(module, "ExecutionDetails")
+    @patch.object(module, "SignatureManager")
+    @patch.object(module, "build_network_configs")
     def test_openaev_nuclei_process_message_pre_execute_failure(
         self,
         m_build_network_configs,
