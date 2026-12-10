@@ -63,6 +63,11 @@ jobs:
       - name: Install poetry
         run: pip install poetry==2.3.2 && poetry config installer.re-resolve false
 
+      - name: Wait for the pinned pyoaev on PyPI
+        if: github.ref_type == 'tag'
+        working-directory: ${{ matrix.injector }}
+        run: bash ../scripts/wait_pyoaev.sh
+
       - name: Run tests via run_test.sh
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
