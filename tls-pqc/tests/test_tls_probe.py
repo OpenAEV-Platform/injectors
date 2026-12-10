@@ -47,6 +47,9 @@ def failed(stderr="tlsv1 alert protocol version"):
     return HandshakeResult(returncode=1, stdout=FAILED, stderr="error:" + stderr)
 
 
+TIMED_OUT = HandshakeResult(returncode=-1, stdout="", stderr="", timed_out=True)
+
+
 def no_sleep(_delay):
     pass
 
@@ -211,17 +214,54 @@ class TestProbeEndpoint(unittest.TestCase):
         self.assertTrue(report.pqc_ready)
         self.assertEqual(report.accepted_versions, ["TLSv1.2", "TLSv1.3"])
 
-    def test_version_left_unchecked_is_not_assessed(self):
-        # The front end accepts the main and TLS 1.2 handshakes but keeps refusing
-        # the TLS 1.3 one: that says nothing about TLS 1.3, so no verdict.
+    def test_a_newer_version_dropped_reads_as_not_accepted(self):
+        # The main handshake offered TLS 1.3 and the server chose TLS 1.2: a TLS
+        # 1.3 handshake that times out does not leave the version in doubt.
         main = ok(TLS12_CLASSICAL.format(chain=""))
 
         def answer(args, timeout):
             if "-tls1_3" in args:
-                return HandshakeResult(
-                    returncode=-1, stdout="", stderr="", timed_out=True
-                )
+                return TIMED_OUT
             return main if "-tls1_2" in args or "-showcerts" in args else ok(FAILED)
+
+        report = module.probe_endpoint(
+            "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.reachable)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2"])
+
+    def test_legacy_versions_dropped_by_a_firewall_read_as_not_accepted(self):
+        # TLS 1.0 and 1.1 hellos are silently dropped, TLS 1.2 then answers: the
+        # drop is aimed at the legacy versions, not at the host.
+        leaf, ca = chain(ec_key(ec.SECP384R1), ec_key(ec.SECP384R1))
+        ready = ok(TLS13_HYBRID.format(chain=leaf + ca))
+        calls = []
+
+        def answer(args, timeout):
+            calls.append(args)
+            if "-tls1" in args or "-tls1_1" in args:
+                return TIMED_OUT
+            return ready
+
+        report = module.probe_endpoint(
+            "fw.test", 443, server_name="fw.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.reachable)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2", "TLSv1.3"])
+        self.assertTrue(report.pqc_ready)
+        self.assertEqual(report.exposures(), [])
+        # Each drop was tried again before it counted.
+        self.assertEqual(sum("-tls1" in a for a in calls), module.CONNECTION_ATTEMPTS)
+
+    def test_drops_with_no_later_answer_are_not_assessed(self):
+        # The main handshake answers, then every handshake times out: a rate limit
+        # on the host says nothing about TLS 1.0, so no verdict.
+        main = ok(TLS13_HYBRID.format(chain=""))
+
+        def answer(args, timeout):
+            return main if "-showcerts" in args else TIMED_OUT
 
         report = module.probe_endpoint(
             "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
@@ -231,8 +271,23 @@ class TestProbeEndpoint(unittest.TestCase):
         self.assertEqual(report.exposures(), [])
         self.assertEqual(
             report.findings(),
-            ["busy.test:443: TLS handshake failed (TLSv1.3 not checked: timed out)"],
+            ["busy.test:443: TLS handshake failed (TLSv1.0 not checked: timed out)"],
         )
+
+    def test_a_drop_without_a_main_answer_is_not_assessed(self):
+        # The main handshake failed: a timed-out version proves nothing.
+        def answer(args, timeout):
+            if "-tls1_2" in args:
+                return ok(TLS12_CLASSICAL.format(chain=""))
+            if "-showcerts" in args:
+                return ok(FAILED)
+            return TIMED_OUT
+
+        report = module.probe_endpoint(
+            "old.test", 443, server_name="old.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertFalse(report.reachable)
 
     def test_reset_on_a_pinned_version_reads_as_not_accepted(self):
         # A TLS 1.2 server that closes the connection when asked for TLS 1.3.
