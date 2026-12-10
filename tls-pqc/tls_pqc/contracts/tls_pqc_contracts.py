@@ -137,9 +137,11 @@ class TlsPqcContracts:
                 expectation_description=(
                     "Not vulnerable when every endpoint of the target "
                     "negotiates the hybrid key exchange X25519MLKEM768 and "
-                    "accepts no protocol older than TLS 1.2. Certificate "
+                    "accepts no protocol older than TLS 1.2. Key-floor and CA "
                     "findings (keys below RSA 3072, CA on ECDSA P-256) are "
-                    "medium findings and do not fail it."
+                    "migration notes (text, no severity); certificates weak "
+                    "today (expired, SHA-1 or MD5 signature, RSA below 2048, "
+                    "EC below 256) are medium weaknesses. Neither fails it."
                 ),
                 expectation_score=100,
                 expectation_expectation_group=False,

@@ -166,7 +166,7 @@ the rules of the `tls-pqc` injector, with a VULNERABILITY expectation ("Not vuln
 |----------------|---------------|--------------------------------------------------------------------------------------------------|
 | `tls_posture`  | text          | One line per service: `ip:port, TLS 1.2/TLS 1.3, kex X25519MLKEM768 (post-quantum hybrid), leaf RSA 2048`. |
 | `exposures`    | cve           | One **high** item `{id, host, severity, asset_id}` per service and exposure: `TLS-PQC-CLASSICAL-KEY-EXCHANGE` (classical-only key exchange) or `TLS-PQC-LEGACY-PROTOCOL` (a protocol older than TLS 1.2). It fails the VULNERABILITY expectation. |
-| `tls_findings` | vulnerability | One **medium** finding per leaf key below the RSA 3072 transition floor; never a fail.            |
+| `tls_findings` | text          | One migration note (no severity) per leaf key below the RSA 3072 transition floor; never a fail. |
 
 A service whose key exchange class Censys does not state (no `pqc_groups` field and TLS 1.3 offered) gets no verdict:
 passive data never claims what it did not see. The `tls-pqc` injector then checks each asset actively.

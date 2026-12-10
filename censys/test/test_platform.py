@@ -330,3 +330,17 @@ class ContractsPlatformTest(TestCase):
             self.assertTrue(by_field["tls_findings"]["isFindingCompatible"])
             self.assertEqual(by_field["tls_posture"]["type"], "text")
             self.assertNotIn("vulnerability", [o["type"] for o in outputs])
+
+    def test_expectation_calls_the_key_floor_findings_text_notes(self):
+        # The key-floor findings are emitted as text (tls_findings above):
+        # the "Not vulnerable" description must not call them medium findings.
+        checked = 0
+        for contract in CensysContracts.build_contract():
+            content = contract["contract_content"]
+            if "Not vulnerable when no TLS service" not in content:
+                continue
+            checked += 1
+            self.assertNotIn("medium findings", content)
+            self.assertIn("migration notes (text, no severity)", content)
+            self.assertIn("never fail it", content)
+        self.assertGreater(checked, 0)
