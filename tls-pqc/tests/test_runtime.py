@@ -243,13 +243,15 @@ class TestProcessMessage(unittest.TestCase):
                 for t in traces
             ],
             [
-                ("command_execution", module.ExecutionStatus.WARNING, "asset-off"),
+                # No verdict for asset-off and asset-db: a WARNING would read as a
+                # completed test, so their trace and their complete are ERROR.
+                ("command_execution", module.ExecutionStatus.ERROR, "asset-off"),
                 ("command_execution", module.ExecutionStatus.INFO),
                 ("command_execution", module.ExecutionStatus.EXECUTED, "asset-web"),
-                ("command_execution", module.ExecutionStatus.WARNING, "asset-db"),
+                ("command_execution", module.ExecutionStatus.ERROR, "asset-db"),
                 ("command_execution", module.ExecutionStatus.WARNING),
-                ("complete", module.ExecutionStatus.WARNING, "asset-db"),
-                ("complete", module.ExecutionStatus.WARNING, "asset-off"),
+                ("complete", module.ExecutionStatus.ERROR, "asset-db"),
+                ("complete", module.ExecutionStatus.ERROR, "asset-off"),
                 ("complete", module.ExecutionStatus.EXECUTED, "asset-web"),
             ],
         )
@@ -288,7 +290,7 @@ class TestProcessMessage(unittest.TestCase):
             [(o.resolution.asset_id, o.status, o.scanned) for o in outcomes],
             [
                 ("asset-1", module.ExecutionStatus.WARNING, True),
-                ("asset-2", module.ExecutionStatus.WARNING, False),
+                ("asset-2", module.ExecutionStatus.ERROR, False),
             ],
         )
         self.assertEqual(

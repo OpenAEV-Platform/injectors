@@ -297,11 +297,11 @@ class AssetReadiness(TargetOutcome):
 
     @property
     def status(self) -> ExecutionStatus:
-        return (
-            ExecutionStatus.EXECUTED
-            if self.state == ASSET_READY
-            else ExecutionStatus.WARNING
-        )
+        """ERROR for an asset without a verdict: the platform reads a successful
+        trace as a completed test, and would score its expectation not vulnerable."""
+        if self.state == ASSET_READY:
+            return ExecutionStatus.EXECUTED
+        return ExecutionStatus.WARNING if self.assessed else ExecutionStatus.ERROR
 
     @property
     def assessed(self) -> bool:
@@ -444,6 +444,7 @@ class OpenAEVTlsPqc:
             Targets.skipped_of(msg_data.target_results),
             start,
             completion=completion,
+            status=ExecutionStatus.ERROR,
         )
         limit = self.scan_time_limit_for(None)
         send_scan_started_trace(
@@ -659,7 +660,9 @@ class OpenAEVTlsPqc:
         self.helper.api.inject.execution_reception(
             inject_id=inject_id, data={"tracking_total_count": 1}
         )
-        send_skipped_asset_traces(self.helper, inject_id, skipped, start)
+        send_skipped_asset_traces(
+            self.helper, inject_id, skipped, start, status=ExecutionStatus.ERROR
+        )
         self.helper.api.inject.execution_callback(
             inject_id=inject_id,
             data={

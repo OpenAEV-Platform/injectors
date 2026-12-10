@@ -171,10 +171,11 @@ for manual targets): `{"<asset_id>": {"ready": [...], "not_ready": [...], "not_c
 "unreachable": [...], "details": [...]}}`.
 
 Each tested asset also gets one execution trace on that asset, `EXECUTED` when every endpoint of the asset was checked
-and is post-quantum ready, `WARNING` otherwise. It names the verdict and, per endpoint, the negotiated protocol, the
+and is post-quantum ready, `WARNING` when it got a verdict otherwise, `ERROR` when it got none (OpenAEV reads a
+successful trace as a completed test, and would score the asset not vulnerable). It names the verdict and, per endpoint, the negotiated protocol, the
 key exchange group and the certificate chain keys, e.g. `web.example.com (asset web-01): post-quantum ready
 (web.example.com:443); verdict: not vulnerable; web.example.com:443 TLSv1.3, group X25519MLKEM768, chain RSA 2048,
-RSA 2048`. An asset with no target value gets its `WARNING` trace before the check; a manual target gets
+RSA 2048`. An asset with no target value gets its `ERROR` trace before the check; a manual target gets
 no asset trace.
 
 Kinds: `no hybrid key exchange`, `legacy protocol` (exposures); `weak certificate` (weakness); `no TLS 1.3`,
