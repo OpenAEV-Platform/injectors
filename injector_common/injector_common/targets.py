@@ -9,6 +9,7 @@ from injector_common.constants import (
     ASSETS_KEY_RABBITMQ,
     TARGETS_KEY,
 )
+from injector_common.scope import is_ip
 
 # Human-readable name of each asset field a target value can come from.
 TARGET_VALUE_LABELS = {
@@ -528,7 +529,7 @@ class Targets:
             elif value not in reached:
                 reason = (
                     NO_RESULT_REASON
-                    if Targets._is_ip(resolution.target)
+                    if is_ip(resolution.target)
                     else NOT_RESOLVED_REASON
                 )
                 missed.append(MissedTarget(resolution, reason))
@@ -540,11 +541,3 @@ class Targets:
         built by hand without them, or a test double)."""
         skipped = getattr(target_results, "skipped", None)
         return list(skipped) if isinstance(skipped, list) else []
-
-    @staticmethod
-    def _is_ip(value: Optional[str]) -> bool:
-        try:
-            ipaddress.ip_address(value)
-            return True
-        except (ValueError, TypeError):
-            return False

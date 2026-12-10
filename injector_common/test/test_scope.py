@@ -1,12 +1,11 @@
 import unittest
 
 from injector_common.scope import (
-    asset_domain_seeds,
-    domain_seeds,
     in_scope,
     is_ip,
     normalize_name,
     parse_domains,
+    seed_domains,
 )
 
 
@@ -40,31 +39,31 @@ class TestScope(unittest.TestCase):
         self.assertTrue(is_ip("[2001:db8::1]"))
         self.assertFalse(is_ip("example.com"))
 
-    def test_domain_seeds_skip_ips_and_names_that_are_not_domains(self):
+    def test_seed_domains_skip_ips_names_that_are_not_domains_and_bare_assets(self):
         self.assertEqual(
-            domain_seeds("Example.com, 10.0.0.1 WIN-SRV01,example.com"),
-            (
-                ["example.com"],
-                ["10.0.0.1 (IP address)", "WIN-SRV01 (not a domain name)"],
-            ),
-        )
-        self.assertEqual(
-            domain_seeds(["", "[2001:db8::1]"]), ([], ["[2001:db8::1] (IP address)"])
-        )
-        self.assertEqual(domain_seeds(None), ([], []))
-
-    def test_asset_domain_seeds_name_the_assets_skipped(self):
-        self.assertEqual(
-            asset_domain_seeds(
+            seed_domains(
+                "Example.com, 10.0.0.1 WIN-SRV01,example.com",
                 [
                     ("web", "WWW.Example.com."),
                     ("dc", None),
                     ("printer", "10.0.0.9"),
-                    ("api", "www.example.com"),
-                ]
+                    ("api", "example.com"),
+                ],
             ),
-            (["www.example.com"], ["asset dc (no host name)", "10.0.0.9 (IP address)"]),
+            (
+                ["example.com", "www.example.com"],
+                [
+                    "10.0.0.1 (IP address)",
+                    "WIN-SRV01 (not a domain name)",
+                    "asset dc (no host name)",
+                    "10.0.0.9 (IP address)",
+                ],
+            ),
         )
+        self.assertEqual(
+            seed_domains(["", "[2001:db8::1]"]), ([], ["[2001:db8::1] (IP address)"])
+        )
+        self.assertEqual(seed_domains(), ([], []))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ from limiter import Limiter
 from pyoaev.helpers import OpenAEVInjectorHelper
 from tenacity import RetryError, retry, stop_after_attempt, wait_exponential_jitter
 
-from injector_common.scope import asset_domain_seeds, domain_seeds
+from injector_common.scope import seed_domains
 from shodan.models import (
     ConfigLoader,
     ContractHTTPDefinition,
@@ -298,10 +298,13 @@ class ShodanClientAPI:
                 values = self._fallback_values(
                     inject_content, target_field, fallback_field
                 )
-                domains, skipped = domain_seeds(values)
+                domains, skipped = seed_domains(values)
             else:
-                domains, skipped = asset_domain_seeds(
-                    (asset.asset_id, asset.asset_hostname) for asset in targets.assets
+                domains, skipped = seed_domains(
+                    assets=(
+                        (asset.asset_id, asset.asset_hostname)
+                        for asset in targets.assets
+                    )
                 )
             return self._process_domain_seeds(
                 domains, skipped, contract_http_definition

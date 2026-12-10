@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple
 
 from censys_injector.contracts_censys import DOMAIN_KEY
 
+from injector_common import scope
 from injector_common.constants import TARGET_SELECTOR_KEY, TARGETS_KEY
 from injector_common.contract_targets import (
     ASSET_GROUPS_SELECTOR,
@@ -21,8 +22,6 @@ from injector_common.contract_targets import (
     MANUAL_SELECTOR,
 )
 from injector_common.scope import (
-    asset_domain_seeds,
-    domain_seeds,
     in_scope,
     is_hostname,
     is_ip,
@@ -55,17 +54,20 @@ def seed_domains(
         return domains, []
 
     selector = Targets.selector_value(content.get(TARGET_SELECTOR_KEY))
-    skipped: List[str] = []
     if selector in (ASSETS_SELECTOR, ASSET_GROUPS_SELECTOR):
-        domains, skipped = asset_domain_seeds(
-            (
-                asset.get("asset_name") or asset.get("asset_id") or "unknown",
-                asset.get("asset_hostname"),
+        domains, skipped = scope.seed_domains(
+            assets=(
+                (
+                    asset.get("asset_name") or asset.get("asset_id") or "unknown",
+                    asset.get("asset_hostname"),
+                )
+                for asset in assets or []
             )
-            for asset in assets or []
         )
     elif not selector or selector == MANUAL_SELECTOR:
-        domains, skipped = domain_seeds(content.get(TARGETS_KEY))
+        domains, skipped = scope.seed_domains(content.get(TARGETS_KEY))
+    else:
+        skipped = []
 
     if not domains and not skipped:
         raise ValueError(
