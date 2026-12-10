@@ -88,6 +88,15 @@ def _run(args: List[str], timeout: float) -> HandshakeResult:
     )
 
 
+_CONNECTION_RESET = re.compile(r"errno=104\b|Connection reset", re.IGNORECASE)
+
+
+def is_connection_reset(result: HandshakeResult) -> bool:
+    """True when the server closed the connection during the handshake: a server
+    may answer so, instead of an alert, a TLS version it does not support."""
+    return not result.timed_out and bool(_CONNECTION_RESET.search(result.stderr or ""))
+
+
 def is_connection_failure(result: HandshakeResult) -> bool:
     """True when the handshake never got a TLS answer: a timeout, or a refused,
     reset or unreachable connection. Such a failure says nothing about the versions

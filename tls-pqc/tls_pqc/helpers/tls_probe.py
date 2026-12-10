@@ -34,6 +34,7 @@ from tls_pqc.helpers.openssl_runner import (
     HandshakeResult,
     Runner,
     is_connection_failure,
+    is_connection_reset,
     run_s_client,
     s_client_args,
 )
@@ -279,13 +280,24 @@ def probe_endpoint(
     timeout: float = 10.0,
     runner: Runner = run_s_client,
     sleep: Callable[[float], None] = time.sleep,
+    deadline: Optional[float] = None,
+    clock: Callable[[], float] = time.time,
 ) -> EndpointReport:
-    """Every handshake of one endpoint, in order: main, then one per version."""
+    """Every handshake of one endpoint, in order: main, then one per version. A
+    failed connection is tried again, never past ``deadline``."""
     report = EndpointReport(host=host, port=port, asset_id=asset_id)
 
-    def handshake(extra: List[str]) -> HandshakeResult:
+    def may_wait(delay: float) -> bool:
+        return deadline is None or clock() + delay < deadline
+
+    def handshake(extra: List[str], retry_reset: bool = True) -> HandshakeResult:
         return _handshake(
-            runner, s_client_args(host, port, server_name, extra), timeout, sleep
+            runner,
+            s_client_args(host, port, server_name, extra),
+            timeout,
+            sleep,
+            lambda result, delay: may_wait(delay)
+            and (retry_reset or not is_connection_reset(result)),
         )
 
     main = handshake(["-groups", CLIENT_GROUPS, "-showcerts"])
@@ -304,10 +316,11 @@ def probe_endpoint(
         report.certificates = analyze_chain(split_pem_chain(main.stdout))
     accepted = []
     for version, flags in TLS_VERSIONS.items():
-        result = handshake(flags)
-        if handshake_succeeded(result):
+        # A reset on a pinned version is the server's answer: not accepted.
+        result = handshake(flags, retry_reset=False)
+        if handshake_succeeded(result) or version == report.negotiated_version:
             accepted.append(version)
-        elif is_connection_failure(result):
+        elif is_connection_failure(result) and not is_connection_reset(result):
             report.error = f"{version} not checked: {_error_of(result)}"
             return report
     report.accepted_versions = accepted
@@ -323,12 +336,13 @@ def _handshake(
     args: List[str],
     timeout: float,
     sleep: Callable[[float], None],
+    may_retry: Callable[[HandshakeResult, float], bool],
 ) -> HandshakeResult:
-    """One handshake, run again while its connection fails, at most
-    CONNECTION_ATTEMPTS times."""
+    """One handshake, run again while its connection fails and ``may_retry`` allows
+    it, at most CONNECTION_ATTEMPTS times."""
     result = runner(args, timeout)
     for delay in RETRY_DELAYS[: CONNECTION_ATTEMPTS - 1]:
-        if not is_connection_failure(result):
+        if not is_connection_failure(result) or not may_retry(result, delay):
             break
         sleep(delay)
         result = runner(args, timeout)

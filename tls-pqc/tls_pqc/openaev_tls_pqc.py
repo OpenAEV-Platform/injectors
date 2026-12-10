@@ -93,6 +93,8 @@ def run_checks(
                 server_name=endpoint.server_name,
                 asset_id=endpoint.asset_id,
                 timeout=probe_timeout,
+                deadline=deadline,
+                clock=clock,
             )
         )
     return build_result(reports, not_checked)
