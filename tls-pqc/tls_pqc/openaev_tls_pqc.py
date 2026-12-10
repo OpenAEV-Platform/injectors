@@ -543,16 +543,20 @@ class OpenAEVTlsPqc:
         manager, execution, details = signatures
         if not isinstance(execution, list):
             execution = [execution]
-        pairs = [
-            (signature, meta)
-            for signature, meta in zip(execution, msg_data.targets_meta)
-            if meta.asset_id in assessed_assets
-        ]
-        if not pairs:
-            return
-        execution = [signature for signature, _ in pairs]
-        targets_meta = [meta for _, meta in pairs]
         try:
+            # strict: a size mismatch fails (logged below) rather than give an
+            # asset the signature of another one or drop a target silently
+            pairs = [
+                (signature, meta)
+                for signature, meta in zip(
+                    execution, msg_data.targets_meta, strict=True
+                )
+                if meta.asset_id in assessed_assets
+            ]
+            if not pairs:
+                return
+            execution = [signature for signature, _ in pairs]
+            targets_meta = [meta for _, meta in pairs]
             manager.post_execution_updates(
                 execution_details=details,
                 execution_signatures=execution,

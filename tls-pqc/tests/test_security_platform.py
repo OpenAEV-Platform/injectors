@@ -171,6 +171,25 @@ class TestSignatures(unittest.TestCase):
         manager.send_signatures.assert_called_once()
 
     @patch.object(module, "SignatureManager")
+    def test_signature_count_mismatch_sends_nothing(self, m_manager):
+        # Pairing by position: one signature for two assets must not give the
+        # first asset's signature to the second, nor drop it silently.
+        instance = injector()
+        manager = m_manager.return_value
+        manager.build_execution_signatures.return_value = [MagicMock()]
+        data = msg(
+            metas=[TargetMeta(asset_id="a1"), TargetMeta(asset_id="a2")],
+            targets=["a.test", "b.test"],
+        )
+
+        instance._send_signatures(
+            data, instance._start_signatures(data), False, {"a1", "a2"}
+        )
+
+        manager.send_signatures.assert_not_called()
+        instance.helper.injector_logger.warning.assert_called()
+
+    @patch.object(module, "SignatureManager")
     def test_no_assessed_asset_sends_nothing(self, m_manager):
         instance = injector()
         manager = m_manager.return_value
