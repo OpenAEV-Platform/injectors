@@ -56,8 +56,8 @@ class CensysContracts:
                     "Not vulnerable when no TLS service of the target uses a "
                     "classical-only key exchange or answers a protocol older "
                     "than TLS 1.2 (same rules as the TLS and post-quantum "
-                    "readiness check). Leaf keys below RSA 3072 are medium "
-                    "findings and do not fail it."
+                    "readiness check). Leaf keys below RSA 3072 are migration "
+                    "notes (text, no severity) and never fail it."
                 ),
                 expectation_score=100,
                 expectation_expectation_group=False,
@@ -192,9 +192,10 @@ class CensysContracts:
     def tls_outputs(labels) -> list:
         """The TLS posture per service (Platform API): one text line per
         service, the exposures as CVE-shaped items (high, fail the
-        VULNERABILITY expectation of their asset) and the migration notes as
-        Text items {name, asset_id, host} (no severity, never a fail), the same
-        types as the tls-pqc injector: nothing here is a vulnerability."""
+        VULNERABILITY expectation of their asset) and the key-floor migration
+        notes (leaf key below RSA 3072) as Text items {name, asset_id, host}
+        (no severity, never a fail, not medium findings), the same types as
+        the tls-pqc injector: nothing here is a vulnerability."""
         return [
             ContractOutputElement(
                 type=ContractOutputType.Text,

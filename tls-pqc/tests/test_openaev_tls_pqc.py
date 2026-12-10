@@ -248,6 +248,18 @@ class TestExpectation(unittest.TestCase):
         self.assertEqual(expectations.predefinedExpectations, available)
         self.assertTrue(available[0].expectation_is_predefined)
 
+    def test_description_matches_the_emitted_output_types(self):
+        # Key-floor and CA notes are the Text output "findings" and the weak
+        # certificates the Weakness output "weaknesses" (medium): the
+        # description says so and never calls the notes medium findings.
+        fields = TlsPqcContracts.build_fields()
+        expectations = [f for f in fields if f.key == "expectations"][0]
+        description = expectations.availableExpectations[0].expectation_description
+        self.assertNotIn("medium findings", description)
+        self.assertIn("migration notes (text, no severity)", description)
+        self.assertIn("medium weaknesses", description)
+        self.assertIn("Neither fails it", description)
+
 
 class TestContracts(unittest.TestCase):
     def test_one_contract(self):
