@@ -3,11 +3,11 @@ from typing import Any, Union
 from urllib.parse import quote_plus, urljoin
 
 import requests
-from injector_common.scope import normalize_name, parse_domains
 from limiter import Limiter
 from pyoaev.helpers import OpenAEVInjectorHelper
 from tenacity import RetryError, retry, stop_after_attempt, wait_exponential_jitter
 
+from injector_common.scope import normalize_name, parse_domains
 from shodan.models import (
     ConfigLoader,
     ContractHTTPDefinition,
