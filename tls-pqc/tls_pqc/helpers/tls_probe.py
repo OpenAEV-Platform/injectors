@@ -12,7 +12,11 @@ offers the hybrid group X25519MLKEM768):
 
 A handshake whose connection fails (timeout, refused, reset) is retried: it says
 nothing about the versions. If it still fails, the endpoint is not assessed rather
-than reported without the version it could not check.
+than reported without the version it could not check. Two answers still settle a
+pinned version: a reset, and a silent drop (every attempt timed out) proven aimed
+at that version, because a later pinned handshake got a TLS answer or the main
+handshake chose an older version. Such a version is not accepted. A drop with no
+such proof may be a rate limit on the whole host: the endpoint is not assessed.
 
 No application data is ever sent.
 """
@@ -323,6 +327,9 @@ def probe_endpoint(
         report.hybrid_pqc = (session["group"] or "").upper() == HYBRID_GROUP.upper()
         report.certificates = analyze_chain(split_pem_chain(main.stdout))
     accepted = []
+    # Versions whose every attempt timed out while the server answered the main
+    # handshake: a firewall dropping that version, or the whole host rate limited.
+    dropped: Dict[str, HandshakeResult] = {}
     for version, flags in TLS_VERSIONS.items():
         if budget() <= 0:
             report.error = f"{version} not checked: {SCAN_TIME_LIMIT_REACHED}"
@@ -331,7 +338,20 @@ def probe_endpoint(
         result = handshake(flags, retry_reset=False)
         if handshake_succeeded(result) or version == report.negotiated_version:
             accepted.append(version)
-        elif is_connection_failure(result) and not is_connection_reset(result):
+        elif not is_connection_failure(result) or is_connection_reset(result):
+            # A TLS answer after a drop: the drop was aimed at that version.
+            dropped.clear()
+        elif result.timed_out and handshake_succeeded(main) and budget() > 0:
+            dropped[version] = result
+        else:
+            report.error = f"{version} not checked: {_error_of(result)}"
+            return report
+        if handshake_succeeded(result):
+            dropped.clear()
+    for version, result in dropped.items():
+        # Still unproven: no later answer, and the main handshake did not refuse
+        # it either by choosing an older version.
+        if not _newer(version, report.negotiated_version):
             report.error = f"{version} not checked: {_error_of(result)}"
             return report
     report.accepted_versions = accepted
@@ -340,6 +360,18 @@ def probe_endpoint(
     report.reachable = True
     report.error = None
     return report
+
+
+def _newer(version: str, negotiated: Optional[str]) -> bool:
+    """True when ``version`` is newer than the one the main handshake negotiated:
+    the main handshake offered it and the server chose an older one, so the
+    server does not accept it (RFC 8446, 4.2.1)."""
+    order = list(TLS_VERSIONS)
+    return (
+        negotiated in order
+        and version in order
+        and order.index(version) > order.index(negotiated)
+    )
 
 
 def _handshake(
