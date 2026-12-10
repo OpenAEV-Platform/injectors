@@ -136,7 +136,10 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
   whose endpoints got one gets no result from this security platform: its expectation is not scored not vulnerable.
 
 The exposures are sent in the `exposures` output (type `cve`): OpenAEV attributes each item to its asset by
-`asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable.
+`asset_id` and fails that asset's expectation; an asset without one is scored not vulnerable. When no endpoint of the
+inject was reached, the injector leaves the `exposures` output out, so OpenAEV scores no asset. In an inject where some
+endpoints were reached, OpenAEV still scores the assets not reached as not vulnerable: target one asset per inject (as
+a chained run does) to keep them unscored.
 
 ## Security platform
 

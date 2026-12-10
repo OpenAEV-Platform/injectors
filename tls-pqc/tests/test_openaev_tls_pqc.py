@@ -142,7 +142,14 @@ class TestRunChecks(unittest.TestCase):
     def test_nothing_reachable_is_an_error(self):
         result = module.build_result([EndpointReport("x.test", 443)], [])
         self.assertEqual(result["status"], module.ExecutionStatus.ERROR)
-        # Not reached: no verdict, so no exposure.
+        # Not reached: no verdict, so no exposures output for OpenAEV to score.
+        self.assertNotIn("exposures", result["outputs"])
+
+    def test_one_endpoint_reached_keeps_the_exposures_output(self):
+        result = module.build_result(
+            [EndpointReport("x.test", 443), report("192.0.2.5", ready=True)], []
+        )
+        self.assertEqual(result["status"], module.ExecutionStatus.WARNING)
         self.assertEqual(result["outputs"]["exposures"], [])
 
     def test_exposures_output_is_a_finding_compatible_cve(self):

@@ -246,17 +246,22 @@ def build_result(reports: List[EndpointReport], not_checked: List[Endpoint]) -> 
         "not_checked": [endpoint_label(e) for e in not_checked],
         "by_asset": by_asset,
     }
+    outputs = {
+        FINDINGS_FIELD: findings,
+        WEAKNESSES_FIELD: weaknesses,
+        EXPOSURES_FIELD: exposures,
+        PQC_READY_FIELD: ready,
+        ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
+    }
+    if not reachable:
+        # OpenAEV scores every asset of the inject "Not vulnerable" once the
+        # CVE output is present, even empty: nothing reached, no verdict.
+        del outputs[EXPOSURES_FIELD]
     return {
         "message": message,
         "status": status,
         "by_asset": by_asset,
-        "outputs": {
-            FINDINGS_FIELD: findings,
-            WEAKNESSES_FIELD: weaknesses,
-            EXPOSURES_FIELD: exposures,
-            PQC_READY_FIELD: ready,
-            ACTION_OUTPUT_FIELD: json.dumps(report, sort_keys=True),
-        },
+        "outputs": outputs,
     }
 
 
