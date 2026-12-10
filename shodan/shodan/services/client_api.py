@@ -1,4 +1,3 @@
-import ipaddress
 from typing import Any, Union
 from urllib.parse import quote_plus, urljoin
 
@@ -7,7 +6,7 @@ from limiter import Limiter
 from pyoaev.helpers import OpenAEVInjectorHelper
 from tenacity import RetryError, retry, stop_after_attempt, wait_exponential_jitter
 
-from injector_common.scope import normalize_name, parse_domains
+from injector_common.scope import asset_domain_seeds, domain_seeds
 from shodan.models import (
     ConfigLoader,
     ContractHTTPDefinition,
@@ -25,57 +24,6 @@ from shodan.models import (
 )
 
 LOG_PREFIX = "[SHODAN_CLIENT_API]"
-
-
-def _is_ip(value: str) -> bool:
-    """True when the value is an IPv4 or IPv6 address (brackets allowed)."""
-    try:
-        ipaddress.ip_address(value.strip().strip("[]"))
-    except ValueError:
-        return False
-    return True
-
-
-def _seed_domain(name: str) -> tuple[str | None, str | None]:
-    """The domain a target names, or why it is skipped."""
-    if _is_ip(name):
-        return None, f"{name} (IP address)"
-    try:
-        domains = parse_domains(name, required=False)
-    except ValueError:
-        return None, f"{name} (not a domain name)"
-    return (domains[0], None) if domains else (None, None)
-
-
-def _domain_seeds(values: list[str]) -> tuple[list[str], list[str]]:
-    """The domains of manual targets, and the targets skipped with their reason."""
-    domains: list[str] = []
-    skipped: list[str] = []
-    for value in values:
-        domain, reason = _seed_domain(value)
-        if reason:
-            skipped.append(reason)
-        elif domain and domain not in domains:
-            domains.append(domain)
-    return domains, skipped
-
-
-def _asset_domain_seeds(assets: list) -> tuple[list[str], list[str]]:
-    """The domains of the targeted assets' host names, and the assets skipped
-    with their reason."""
-    domains: list[str] = []
-    skipped: list[str] = []
-    for asset in assets:
-        name = normalize_name(asset.asset_hostname)
-        if not name:
-            skipped.append(f"asset {asset.asset_id} (no host name)")
-            continue
-        domain, reason = _seed_domain(name)
-        if reason:
-            skipped.append(reason)
-        elif domain and domain not in domains:
-            domains.append(domain)
-    return domains, skipped
 
 
 class ShodanClientAPI:
@@ -350,9 +298,11 @@ class ShodanClientAPI:
                 values = self._fallback_values(
                     inject_content, target_field, fallback_field
                 )
-                domains, skipped = _domain_seeds(values)
+                domains, skipped = domain_seeds(values)
             else:
-                domains, skipped = _asset_domain_seeds(targets.assets)
+                domains, skipped = asset_domain_seeds(
+                    (asset.asset_id, asset.asset_hostname) for asset in targets.assets
+                )
             return self._process_domain_seeds(
                 domains, skipped, contract_http_definition
             )

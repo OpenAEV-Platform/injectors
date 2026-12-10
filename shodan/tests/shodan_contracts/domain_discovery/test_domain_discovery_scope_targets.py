@@ -225,9 +225,10 @@ def test_contract_is_targetable():
     assert targets["visibleConditionValues"] == {  # noqa: S101
         "target_selector": ["manual"]
     }
-    # And: the hostname stays, optional
+    # And: the hostname stays, optional, and says it holds a domain
     hostname = fields["hostname"]
     assert hostname["mandatory"] is False  # noqa: S101
+    assert hostname["argumentType"] == "domain"  # noqa: S101
     assert hostname["mandatoryConditionFields"] == []  # noqa: S101
     assert hostname["visibleConditionValues"] == {  # noqa: S101
         "target_selector": ["manual"]

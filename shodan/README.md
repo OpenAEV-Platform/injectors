@@ -149,7 +149,8 @@ manual targets and leave both its **Hostname** and **Domains** fields empty. The
 targets field (key `targets`) of each run with one target of its scope, and the injector queries that domain.
 
 - **Hostname** wins when it is set: an existing inject keeps querying its hostname, whatever the targets, even when
-  the scenario switches the run to an asset.
+  the scenario switches the run to an asset. It is typed `domain`: in the chaining editor it is linked by default to
+  the domains other actions discover.
 - Otherwise the domains of the **Domains** (`targets`) field are queried, comma-separated. IP addresses (an IP of the
   scope or of the scenario pool) and names that are not domains (`WIN-SRV01`) are skipped and named in the report,
   never queried; a run with no domain left queries nothing and says so in its report.

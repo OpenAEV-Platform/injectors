@@ -89,8 +89,9 @@ class DomainDiscoveryContractTest(TestCase):
         self.assertEqual(fields["assets"]["type"], "asset")
         self.assertEqual(fields["asset_groups"]["type"], "asset-group")
 
-    def test_domain_is_optional_and_always_shown(self):
+    def test_domain_is_optional_always_shown_and_typed(self):
         domain = self.fields()["domain"]
+        self.assertEqual(domain["argumentType"], "domain")
         self.assertFalse(domain["mandatory"])
         self.assertEqual(domain["mandatoryConditionFields"], [])
         self.assertEqual(domain["visibleConditionFields"], [])

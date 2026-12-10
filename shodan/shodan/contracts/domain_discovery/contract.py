@@ -7,18 +7,17 @@ from pyoaev.contracts.contract_config import (
     ContractElement,
     ContractOutputElement,
     ContractText,
+    PrimitiveType,
     SupportedLanguage,
 )
 from pyoaev.security_domain.types import SecurityDomains
 
+from injector_common.constants import TARGETS_KEY
+from injector_common.contract_targets import manual_targets_field
 from shodan.contracts.finding_outputs import ipv4_output, ports_scan_output
 
 if TYPE_CHECKING:
     from shodan.contracts.shodan_contracts import TargetSelectorField
-
-# The standard manual targets field (InjectorKey.TARGETS_KEY): the field a
-# chained scenario fills from its scope.
-TARGETS_KEY = "targets"
 
 
 class DomainDiscovery:
@@ -35,7 +34,7 @@ class DomainDiscovery:
                     "icon": "CONFIG",
                     "title": "[CONFIG] Summary of all configurations used for the contract.",
                 },
-                "keys_list_to_string": ["hostnames", "targets"],
+                "keys_list_to_string": ["hostnames", TARGETS_KEY],
                 "keys_to_exclude": [
                     "expectations",
                     "selector_key",
@@ -171,18 +170,16 @@ class DomainDiscovery:
             ContractText(
                 key="hostname",
                 label="Hostname (empty: the domains below)",
+                argumentType=PrimitiveType.Domain,
                 **cls._build_conditions(
                     source_selector=source_selector_key,
                     target_selector=manual_target_selector,
                     mandatory=False,
                 ),
             ),
-            ContractText(
-                key=TARGETS_KEY,
-                label=(
-                    "Domains, comma-separated (empty: taken from the targets "
-                    "the scenario gives; IP addresses are ignored)"
-                ),
+            manual_targets_field(
+                "Domains, comma-separated (empty: taken from the targets "
+                "the scenario gives; IP addresses are ignored)",
                 **cls._build_conditions(
                     source_selector=source_selector_key,
                     target_selector=manual_target_selector,

@@ -1,24 +1,22 @@
 from pyoaev.contracts import ContractBuilder
 from pyoaev.contracts.contract_config import (
     Contract,
-    ContractAsset,
-    ContractAssetGroup,
     ContractCardinality,
     ContractCheckbox,
     ContractConfig,
     ContractExpectations,
     ContractOutputElement,
     ContractOutputType,
-    ContractSelect,
     ContractText,
     Expectation,
     ExpectationType,
+    PrimitiveType,
     SupportedLanguage,
     prepare_contracts,
 )
 from pyoaev.security_domain.types import SecurityDomains
 
-from injector_common.constants import TARGET_SELECTOR_KEY, TARGETS_KEY
+from injector_common.contract_targets import scenario_target_fields
 
 TYPE = "openaev_censys"
 
@@ -31,11 +29,6 @@ DOMAIN_KEY = "domain"
 ORGANIZATION_KEY = "organization"
 AUTO_CREATE_ASSETS_KEY = "auto_create_assets"
 CREATE_OUT_OF_SCOPE_KEY = "create_out_of_scope_assets"
-
-# -- DOMAIN DISCOVERY TARGET SELECTOR --
-MANUAL_SELECTOR = "manual"
-ASSETS_SELECTOR = "assets"
-ASSET_GROUPS_SELECTOR = "asset-groups"
 
 
 class CensysContracts:
@@ -168,45 +161,6 @@ class CensysContracts:
         Both asset options are off by default: a discovery creates nothing
         unless asked, and never an out-of-scope asset unless that second box is
         ticked too."""
-        target_selector = ContractSelect(
-            key=TARGET_SELECTOR_KEY,
-            label="Type of targets",
-            defaultValue=[MANUAL_SELECTOR],
-            mandatory=False,
-            choices={
-                MANUAL_SELECTOR: "Manual",
-                ASSETS_SELECTOR: "Assets",
-                ASSET_GROUPS_SELECTOR: "Asset groups",
-            },
-        )
-        targets_assets = ContractAsset(
-            cardinality=ContractCardinality.Multiple,
-            label="Targeted assets (their host names are the seed domains)",
-            mandatory=False,
-            mandatoryConditionFields=[TARGET_SELECTOR_KEY],
-            mandatoryConditionValues={TARGET_SELECTOR_KEY: ASSETS_SELECTOR},
-            visibleConditionFields=[TARGET_SELECTOR_KEY],
-            visibleConditionValues={TARGET_SELECTOR_KEY: ASSETS_SELECTOR},
-        )
-        target_asset_groups = ContractAssetGroup(
-            cardinality=ContractCardinality.Multiple,
-            label="Targeted asset groups (their host names are the seed domains)",
-            mandatory=False,
-            mandatoryConditionFields=[TARGET_SELECTOR_KEY],
-            mandatoryConditionValues={TARGET_SELECTOR_KEY: ASSET_GROUPS_SELECTOR},
-            visibleConditionFields=[TARGET_SELECTOR_KEY],
-            visibleConditionValues={TARGET_SELECTOR_KEY: ASSET_GROUPS_SELECTOR},
-        )
-        targets_manual = ContractText(
-            key=TARGETS_KEY,
-            label=(
-                "Domains, comma-separated (empty: taken from the targets the "
-                "scenario gives; IP addresses are ignored)"
-            ),
-            mandatory=False,
-            visibleConditionFields=[TARGET_SELECTOR_KEY],
-            visibleConditionValues={TARGET_SELECTOR_KEY: MANUAL_SELECTOR},
-        )
         domain = ContractText(
             key=DOMAIN_KEY,
             label=(
@@ -214,6 +168,7 @@ class CensysContracts:
                 "the domains of the targets)"
             ),
             mandatory=False,
+            argumentType=PrimitiveType.Domain,
         )
         organization = ContractText(
             key=ORGANIZATION_KEY,
@@ -237,10 +192,16 @@ class CensysContracts:
         )
         return [
             domain,
-            target_selector,
-            targets_assets,
-            target_asset_groups,
-            targets_manual,
+            *scenario_target_fields(
+                assets_label="Targeted assets (their host names are the seed domains)",
+                asset_groups_label=(
+                    "Targeted asset groups (their host names are the seed domains)"
+                ),
+                manual_label=(
+                    "Domains, comma-separated (empty: taken from the targets the "
+                    "scenario gives; IP addresses are ignored)"
+                ),
+            ),
             organization,
             auto_create,
             create_out_of_scope,

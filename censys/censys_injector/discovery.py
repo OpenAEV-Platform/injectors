@@ -10,18 +10,19 @@ confirm" so a dynamic asset group can keep them away from active checks.
 """
 
 import ipaddress
-import re
 from typing import Dict, List, Optional, Tuple
 
-from censys_injector.contracts_censys import (
-    ASSET_GROUPS_SELECTOR,
-    ASSETS_SELECTOR,
-    DOMAIN_KEY,
-    MANUAL_SELECTOR,
-)
+from censys_injector.contracts_censys import DOMAIN_KEY
 
 from injector_common.constants import TARGET_SELECTOR_KEY, TARGETS_KEY
+from injector_common.contract_targets import (
+    ASSET_GROUPS_SELECTOR,
+    ASSETS_SELECTOR,
+    MANUAL_SELECTOR,
+)
 from injector_common.scope import (
+    asset_domain_seeds,
+    domain_seeds,
     in_scope,
     is_hostname,
     is_ip,
@@ -44,11 +45,11 @@ def seed_domains(
     an inject saved before the selector existed runs as before. Else the seeds
     are the targets: the domains of the manual ``targets`` field (what a
     chained scenario fills from its scope), or the host names of the targeted
-    assets. An IP address is skipped, never searched as a domain; so is an
-    asset without a host name or with a host name that is not a domain.
+    assets. An IP address is skipped, never searched as a domain; so is a
+    target that is not a domain name and an asset without a host name.
 
-    Raises ValueError on a ``domain`` or manual target that is not a domain
-    name, and when no field gives any value."""
+    Raises ValueError on a ``domain`` that is not a domain name, and when no
+    field gives any value."""
     domains = parse_domains(content.get(DOMAIN_KEY), required=False)
     if domains:
         return domains, []
@@ -56,36 +57,15 @@ def seed_domains(
     selector = Targets.selector_value(content.get(TARGET_SELECTOR_KEY))
     skipped: List[str] = []
     if selector in (ASSETS_SELECTOR, ASSET_GROUPS_SELECTOR):
-        for asset in assets or []:
-            label = asset.get("asset_name") or asset.get("asset_id") or "unknown"
-            name = normalize_name(asset.get("asset_hostname"))
-            if not name:
-                skipped.append(f"asset {label} (no host name)")
-            elif is_ip(name):
-                skipped.append(f"{name} (IP address)")
-            else:
-                try:
-                    found = parse_domains(name, required=False)
-                except ValueError:
-                    skipped.append(f"{name} (not a domain name)")
-                    continue
-                domains += [d for d in found if d not in domains]
+        domains, skipped = asset_domain_seeds(
+            (
+                asset.get("asset_name") or asset.get("asset_id") or "unknown",
+                asset.get("asset_hostname"),
+            )
+            for asset in assets or []
+        )
     elif not selector or selector == MANUAL_SELECTOR:
-        raw = content.get(TARGETS_KEY)
-        values = raw if isinstance(raw, list) else re.split(r"[,\s]+", raw or "")
-        for value in values:
-            value = (value or "").strip() if isinstance(value, str) else ""
-            if not value:
-                continue
-            if is_ip(value):
-                skipped.append(f"{value} (IP address)")
-                continue
-            try:
-                found = parse_domains(value)
-            except ValueError:
-                skipped.append(f"{value} (not a domain name)")
-                continue
-            domains += [d for d in found if d not in domains]
+        domains, skipped = domain_seeds(content.get(TARGETS_KEY))
 
     if not domains and not skipped:
         raise ValueError(
@@ -125,14 +105,6 @@ def build_query(
     return " or ".join(clauses)
 
 
-def _is_ip(value: Optional[str]) -> bool:
-    try:
-        ipaddress.ip_address(value or "")
-        return True
-    except ValueError:
-        return False
-
-
 def _leaf_data(service: Dict) -> Dict:
     """The leaf certificate data of a service: the legacy Search API
     ``tls.certificates.leaf_data``, or the Platform API ``cert`` (its ``names``
@@ -169,7 +141,7 @@ def host_names(hit: Dict) -> List[str]:
         name = normalize_name(candidate)
         # A certificate common name can be any string ('red_server'); the
         # platform rejects such a hostname, and the whole callback with it.
-        if is_hostname(name) and not _is_ip(name) and name not in names:
+        if is_hostname(name) and not is_ip(name) and name not in names:
             names.append(name)
     return names
 
@@ -291,7 +263,7 @@ def discover(
 
     for hit in hits:
         ip = hit.get("ip")
-        if not _is_ip(ip):
+        if not is_ip(ip):
             continue
         names = host_names(hit)
         scoped = [n for n in names if in_scope(n, domains)]
@@ -378,7 +350,7 @@ def ports_scan(
     # service as a fresh detection at the inject time (openaev #10399).
     for record in records:
         ip = record.get("ip")
-        if not _is_ip(ip):
+        if not is_ip(ip):
             continue
         for service in record.get("services") or []:
             port = _port(service.get("port"))

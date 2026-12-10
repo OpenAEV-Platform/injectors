@@ -194,6 +194,8 @@ add the domain once as a manual allowlist rule of the scope (e.g. `filigran.io`)
 fields of the action empty, and keep the type of targets on `manual`. The scenario fills the `targets` field of each
 run with one target of its scope (or, when that target matched an existing endpoint, switches the run to that asset),
 and the injector searches it. A run whose only target is an IP address searches nothing and says so in its message.
+The seed domain field is typed `domain`: in the chaining editor it is linked by default to the domains other actions
+discover, and keeps its own value, when set, as one more candidate.
 
 The query matches the seed in the host DNS names, the reverse DNS names and the names of the certificates the host
 presents (`host.dns.names`, `host.dns.reverse_dns.names`, `host.services.cert.names`), plus the certificate subject
