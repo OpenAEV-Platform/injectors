@@ -51,7 +51,7 @@ class TestRunChecks(unittest.TestCase):
     def test_all_checked(self):
         calls = []
 
-        def probe(host, port, server_name, asset_id, timeout):
+        def probe(host, port, server_name, asset_id, timeout, **_):
             calls.append((host, port, server_name, asset_id, timeout))
             r = report(host, ready=host == "ready.test")
             r.asset_id = asset_id

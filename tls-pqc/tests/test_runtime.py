@@ -217,7 +217,7 @@ class TestProcessMessage(unittest.TestCase):
         ]
         m_limit.return_value = SimpleNamespace(seconds=100)
 
-        def probe(host, port, server_name, asset_id, timeout):
+        def probe(host, port, server_name, asset_id, timeout, **_):
             r = ready_report(host) if host != "192.0.2.2" else EndpointReport(host, 443)
             r.asset_id = asset_id
             return r

@@ -236,6 +236,61 @@ class TestProbeEndpoint(unittest.TestCase):
             ["busy.test:443: TLS handshake failed (TLSv1.3 not checked: timed out)"],
         )
 
+    def test_reset_on_a_pinned_version_reads_as_not_accepted(self):
+        # A TLS 1.2 server that closes the connection when asked for TLS 1.3.
+        main = ok(TLS12_CLASSICAL.format(chain=""))
+        calls = []
+
+        def answer(args, timeout):
+            calls.append(args)
+            if "-tls1_3" in args:
+                return failed("read:errno=104")
+            return main if "-tls1_2" in args or "-showcerts" in args else ok(FAILED)
+
+        report = module.probe_endpoint(
+            "old.test", 443, server_name="old.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.reachable)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2"])
+        self.assertEqual(sum("-tls1_3" in args for args in calls), 1)
+
+    def test_a_negotiated_version_stays_accepted_after_a_reset(self):
+        leaf, ca = chain(ec_key(ec.SECP384R1), ec_key(ec.SECP384R1))
+        ready = ok(TLS13_HYBRID.format(chain=leaf + ca))
+
+        def answer(args, timeout):
+            if "-tls1_3" in args:
+                return failed("read:errno=104")
+            return ready if "-tls1_2" in args or "-showcerts" in args else ok(FAILED)
+
+        report = module.probe_endpoint(
+            "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.pqc_ready)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2", "TLSv1.3"])
+
+    def test_no_retry_past_the_deadline(self):
+        calls = []
+
+        def answer(args, timeout):
+            calls.append(args)
+            return failed("BIO_connect:Connection refused")
+
+        report = module.probe_endpoint(
+            "down.test",
+            443,
+            server_name="down.test",
+            runner=answer,
+            sleep=no_sleep,
+            deadline=100.5,
+            clock=lambda: 100.0,
+        )
+
+        self.assertFalse(report.reachable)
+        self.assertEqual(len(calls), 1)
+
     def test_legacy_only_endpoint_is_reachable(self):
         # The main handshake (1.2 or 1.3) fails, TLS 1.0 still answers.
         legacy = ok(TLS12_CLASSICAL.format(chain=""))

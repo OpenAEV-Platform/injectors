@@ -135,7 +135,9 @@ A weak TLS posture is a vulnerability proven by a probe, so the contract scores 
 - An endpoint whose handshake failed, or that the scan time limit left unchecked, has no verdict. An asset none of
   whose endpoints got one gets no result from this security platform: its expectation is not scored not vulnerable.
 - A handshake whose connection fails (timeout, refused, reset) says nothing about the server's TLS: it is retried
-  twice, after 1 s and 3 s. If it still fails, the endpoint has no verdict, rather than one computed without it.
+  twice, after 1 s and 3 s, never past the scan time limit. If it still fails, the endpoint has no verdict, rather
+  than one computed without it. A reset on a handshake pinned to one TLS version is the server refusing that
+  version: it is not retried, and the version counts as not accepted.
   The injector runs at most 8 handshakes at a time, across all its injects, so a large run does not overload a
   shared front end.
 
