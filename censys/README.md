@@ -180,7 +180,7 @@ domain and returns the hosts Censys knows for it, as OpenAEV assets.
 |-----------------------------------------|-------------------------------------------------------------------------------------------------|
 | Seed domain(s)                          | Comma-separated, e.g. `example.com`. When set, it is searched whatever the target type; when empty, the targets give the seed domains. |
 | Type of targets                         | `manual` (default), `assets` or `asset-groups`. Read only when the seed domain field is empty.  |
-| Domains (`targets`)                     | Manual mode: comma-separated domains. IP addresses are skipped, never searched as a domain.     |
+| Domains (`targets`)                     | Manual mode: comma-separated domains. IP addresses and names that are not domains are skipped and named in the report, never searched. |
 | Targeted assets / asset groups          | Assets mode: the host names of the assets are the seed domains (assets without a host name, or with a host name that is not a domain, are skipped). |
 | Organization                            | Optional: also match the certificates whose subject organization is this value.                 |
 | Auto-Create assets                      | Off by default. On: the in-scope hosts are sent as `found_assets` and OpenAEV creates them.     |

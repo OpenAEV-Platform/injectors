@@ -132,9 +132,12 @@ class SeedDomainsTest(TestCase):
         self.assertEqual(domains, ["filigran.io"])
         self.assertEqual(skipped, ["1.2.3.4 (IP address)", "2001:db8::1 (IP address)"])
 
-    def test_invalid_manual_target_raises(self):
-        with self.assertRaises(ValueError):
-            seed_domains({"target_selector": "manual", "targets": "not a/domain"})
+    def test_invalid_manual_target_is_skipped(self):
+        domains, skipped = seed_domains(
+            {"target_selector": "manual", "targets": "example.com,WIN-SRV01"}
+        )
+        self.assertEqual(domains, ["example.com"])
+        self.assertEqual(skipped, ["WIN-SRV01 (not a domain name)"])
 
     def test_assets_mode_takes_asset_host_names(self):
         content = {"target_selector": "assets", "targets": "5.6.7.8"}

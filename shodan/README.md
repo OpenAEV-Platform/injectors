@@ -148,12 +148,14 @@ again in the action: add the domain once as a manual allowlist rule of the scope
 manual targets and leave both its **Hostname** and **Domains** fields empty. The scenario fills the standard manual
 targets field (key `targets`) of each run with one target of its scope, and the injector queries that domain.
 
-- **Hostname** wins when it is set: an existing inject keeps querying its hostname, whatever the targets.
-- Otherwise the domains of the **Domains** (`targets`) field are queried, comma-separated. IP addresses there (an IP of
-  the scope or of the scenario pool) are logged and skipped, never queried as a domain; a run whose only target is an
-  IP address queries nothing and says so in its report.
+- **Hostname** wins when it is set: an existing inject keeps querying its hostname, whatever the targets, even when
+  the scenario switches the run to an asset.
+- Otherwise the domains of the **Domains** (`targets`) field are queried, comma-separated. IP addresses (an IP of the
+  scope or of the scenario pool) and names that are not domains (`WIN-SRV01`) are skipped and named in the report,
+  never queried; a run with no domain left queries nothing and says so in its report.
 - When the scope target matched an existing endpoint, the scenario switches the run to that asset: the asset hostname
-  is queried, as in assets mode.
+  is queried, as in assets mode. Assets without a host name, or whose host name is an IP address or not a domain, are
+  skipped the same way.
 - With neither a hostname nor a domain, the run fails with a message naming both fields.
 
 ## Inject contracts

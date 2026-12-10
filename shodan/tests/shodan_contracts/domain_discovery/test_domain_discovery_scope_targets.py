@@ -43,7 +43,13 @@ SEARCH_RESPONSE = {
             "",
             "filigran.io, 1.2.3.4, 2001:db8::1",
             ["filigran.io"],
-            ["1.2.3.4", "2001:db8::1"],
+            ["1.2.3.4 (IP address)", "2001:db8::1 (IP address)"],
+        ),
+        (
+            "",
+            "filigran.io, WIN-SRV01",
+            ["filigran.io"],
+            ["WIN-SRV01 (not a domain name)"],
         ),
     ],
     ids=[
@@ -51,6 +57,7 @@ SEARCH_RESPONSE = {
         "empty_hostname_takes_targets",
         "missing_hostname_takes_targets",
         "ip_targets_are_skipped",
+        "non_domain_targets_are_skipped",
     ],
 )
 def test_manual_domain_discovery_domains(
@@ -74,7 +81,7 @@ def test_manual_domain_discovery_domains(
     for domain, url in zip(expected_queried, urls, strict=True):
         assert f"hostname:{domain},*.{domain}" in url  # noqa: S101
         assert f"org:{domain}" in url  # noqa: S101
-    assert results.get("skipped_ips") == expected_skipped  # noqa: S101
+    assert results.get("skipped_targets") == expected_skipped  # noqa: S101
 
 
 def test_ip_only_targets_query_nothing(shodan_injector):
@@ -126,6 +133,65 @@ def test_assets_mode_queries_asset_hostname(shodan_injector):
     # Then: the asset hostname is queried, never its IP
     assert results["targets"] == ["www.filigran.io"]  # noqa: S101
     assert "hostname:www.filigran.io,*.www.filigran.io" in urls[0]  # noqa: S101
+
+
+def test_hostname_wins_in_assets_mode(shodan_injector):
+    """Scenario: the scenario switched the run to an asset, the hostname is set."""
+    # Given: an inject whose hostname is set, run on an asset by the scenario
+    content = {
+        "target_selector": "assets",
+        "hostname": "filigran.io",
+        "auto_create_assets": False,
+    }
+    asset = {
+        "asset_id": "asset-id",
+        "asset_hostname": "www.example.com",
+        "asset_ips": [],
+        "asset_seen_ip": None,
+    }
+    normalize_input_data = _given_normalize_input_data(
+        shodan_injector, content, assets=[asset], selector_key="assets"
+    )
+
+    # When: the contract is executed
+    results, urls = _when_execute(
+        shodan_injector.shodan_client_api, normalize_input_data
+    )
+
+    # Then: the hostname is queried, not the asset host name
+    assert results["targets"] == ["filigran.io"]  # noqa: S101
+    assert len(urls) == 1  # noqa: S101
+
+
+def test_assets_mode_skips_assets_that_name_no_domain(shodan_injector):
+    """Scenario: assets without a host name, or whose host name is not a domain."""
+    # Given: the targeted assets of a domain discovery
+    content = {"target_selector": "assets", "auto_create_assets": False}
+    assets = [
+        {"asset_id": "a1", "asset_hostname": "www.filigran.io", "asset_ips": []},
+        {"asset_id": "a2", "asset_hostname": None, "asset_ips": []},
+        {"asset_id": "a3", "asset_hostname": "WIN-SRV01", "asset_ips": []},
+        {"asset_id": "a4", "asset_hostname": "10.0.0.1", "asset_ips": []},
+    ]
+    for asset in assets:
+        asset["asset_seen_ip"] = None
+    normalize_input_data = _given_normalize_input_data(
+        shodan_injector, content, assets=assets, selector_key="assets"
+    )
+
+    # When: the contract is executed
+    results, urls = _when_execute(
+        shodan_injector.shodan_client_api, normalize_input_data
+    )
+
+    # Then: only the domain is queried, the others are named as skipped
+    assert results["targets"] == ["www.filigran.io"]  # noqa: S101
+    assert len(urls) == 1  # noqa: S101
+    assert results["skipped_targets"] == [  # noqa: S101
+        "asset a2 (no host name)",
+        "win-srv01 (not a domain name)",
+        "10.0.0.1 (IP address)",
+    ]
 
 
 @pytest.mark.parametrize(

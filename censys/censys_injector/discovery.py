@@ -80,7 +80,12 @@ def seed_domains(
             if is_ip(value):
                 skipped.append(f"{value} (IP address)")
                 continue
-            domains += [d for d in parse_domains(value) if d not in domains]
+            try:
+                found = parse_domains(value)
+            except ValueError:
+                skipped.append(f"{value} (not a domain name)")
+                continue
+            domains += [d for d in found if d not in domains]
 
     if not domains and not skipped:
         raise ValueError(
