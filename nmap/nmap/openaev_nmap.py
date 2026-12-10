@@ -1,6 +1,7 @@
 import json
 import subprocess
 import time
+from typing import Optional
 
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 from pyoaev.signatures import SignatureManager
@@ -9,15 +10,12 @@ from pyoaev.signatures.models import (
     ExtraSignatureData,
     build_network_configs,
 )
+from pyoaev.signatures.types import ExecutionStatus
 
-from injector_common.callbacks import call_with_retry
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
 from injector_common.outcomes import (
-    ERROR,
-    EXECUTED,
-    WARNING,
-    send_scan_progress_trace,
+    send_scan_started_trace,
     send_skipped_asset_traces,
     send_target_outcome_traces,
 )
@@ -27,6 +25,7 @@ from injector_common.scan_budget import (
     resolve_scan_timeout,
     send_scan_time_limit_trace,
 )
+from injector_common.target_completion import TargetCompletion
 from injector_common.targets import Targets
 from nmap.configuration.config_loader import ConfigLoader
 from nmap.contracts.nmap_constants import HOST_TIMEOUT_KEY, MAX_RETRIES_KEY
@@ -51,7 +50,13 @@ class OpenAEVNmap:
         )
         self.signature_manager = SignatureManager(self.helper.api)
 
-    def nmap_execution(self, start: float, msg_data: MessageData) -> dict:
+    def nmap_execution(
+        self,
+        start: float,
+        msg_data: MessageData,
+        completion: Optional[TargetCompletion] = None,
+    ) -> dict:
+        completion = completion or self._target_completion(msg_data)
         # Build Arguments to execute
         targets = msg_data.get_targets()
         nmap_args = NmapCommandBuilder.build_args(
@@ -67,46 +72,14 @@ class OpenAEVNmap:
             "Executing nmap with command: " + " ".join(nmap_args)
         )
 
-        message = Targets.build_execution_message(
-            selector_key=msg_data.selector_key,
-            data=msg_data.raw_data,
-            command_args=nmap_args,
-            target_results=msg_data.target_results,
-        )
-
-        callback_data = {
-            "execution_message": message,
-            "execution_status": "INFO",
-            "execution_duration": int(time.time() - start),
-            "execution_action": "command_execution",
-        }
-
-        self.helper.api.inject.execution_callback(
-            inject_id=msg_data.inject_id,
-            data=callback_data,
-        )
-
         # Assets that got no target value are not scanned: one WARNING trace each,
         # on its asset, with the reason.
         skipped = Targets.skipped_of(msg_data.target_results)
-        send_skipped_asset_traces(self.helper, msg_data.inject_id, skipped, start)
-
-        # One run covers every target: say how many, and the platform timeout a long
-        # run may hit, before it starts.
-        send_scan_progress_trace(
-            self.helper,
-            msg_data.inject_id,
-            len(targets or []),
-            label="nmap scan",
-            start=start,
+        send_skipped_asset_traces(
+            self.helper, msg_data.inject_id, skipped, start, completion=completion
         )
-        # The limit in force and its source, on every run, cut or not.
-        send_scan_time_limit_trace(
-            self.helper,
-            msg_data.inject_id,
-            time_limit,
-            DEPLOYMENT_VARIABLE,
-            start,
+        send_scan_started_trace(
+            self.helper, msg_data.inject_id, label="nmap scan", start=start
         )
 
         # Each host is reported the moment nmap finishes it (its <host> element is
@@ -122,7 +95,9 @@ class OpenAEVNmap:
                 if o.resolution.target.lower() not in reported
             ]
             reported.update(o.resolution.target.lower() for o in outcomes)
-            send_target_outcome_traces(self.helper, msg_data.inject_id, outcomes, start)
+            send_target_outcome_traces(
+                self.helper, msg_data.inject_id, outcomes, start, completion=completion
+            )
 
         try:
             nmap_result = run_nmap(nmap_args, timeout=scan_timeout, on_host=report_host)
@@ -135,6 +110,13 @@ class OpenAEVNmap:
                 f"nmap terminated at its {scan_timeout}s scan time limit "
                 f"({time_limit.source}) for inject {msg_data.inject_id}; keeping the "
                 "hosts already scanned."
+            )
+            send_scan_time_limit_trace(
+                self.helper,
+                msg_data.inject_id,
+                time_limit,
+                DEPLOYMENT_VARIABLE,
+                start,
             )
             result = NmapOutputParser.xmlparse(
                 NmapOutputParser.salvage_partial(exc.stdout),
@@ -157,17 +139,16 @@ class OpenAEVNmap:
                 if o.resolution.target.lower() not in reported
             ],
             start,
+            completion=completion,
         )
-        if skipped:
-            # A skipped asset is a partial result: the completion says how many and
-            # is WARNING, as for a target the scan missed.
-            result["message"] = (
-                f"{result.get('message', '')}\n"
-                f"{msg_data.target_results.describe_skipped()}"
-            ).lstrip("\n")
-            if (result.get("status") or EXECUTED) == EXECUTED:
-                result["status"] = WARNING
+        if skipped and result.get("status") in (None, "", ExecutionStatus.EXECUTED):
+            result["status"] = ExecutionStatus.WARNING
         return result
+
+    def _target_completion(self, msg_data: MessageData) -> TargetCompletion:
+        return TargetCompletion.of(
+            self.helper, msg_data.inject_id, msg_data.target_results, label="nmap scan"
+        )
 
     def tuning_defaults(self) -> dict:
         """The safe defaults applied to the timing fields an inject leaves empty."""
@@ -290,10 +271,11 @@ class OpenAEVNmap:
         )
 
         # Execute inject
+        completion = self._target_completion(msg_data)
         execution_result = None
         tool_error_info = None
         try:
-            execution_result = self.nmap_execution(start, msg_data)
+            execution_result = self.nmap_execution(start, msg_data, completion)
         except subprocess.CalledProcessError as err:
             execution_message = (err.stderr or b"").strip().decode(
                 "utf-8", errors="replace"
@@ -311,7 +293,7 @@ class OpenAEVNmap:
             }
         else:
             execution_message = execution_result["message"]
-            if execution_result.get("status") == ERROR:
+            if execution_result.get("status") == ExecutionStatus.ERROR:
                 # nmap exited non-zero and scanned no target: a failed run, whose
                 # message already carries the exit code and nmap's stderr.
                 tool_error_info = {
@@ -343,13 +325,7 @@ class OpenAEVNmap:
         callback_data["execution_duration"] = int(time.time() - start)
         # The terminal callback carries the whole scan: bounded retry on a
         # transient network error (a 404 or any other error raises at once).
-        call_with_retry(
-            lambda: self.helper.api.inject.execution_callback(
-                inject_id=msg_data.inject_id, data=callback_data
-            ),
-            self.helper.injector_logger,
-            f"Terminal callback of inject {msg_data.inject_id}",
-        )
+        completion.complete(callback_data)
 
         # update post execution
         self.helper.injector_logger.info("post execution updates")

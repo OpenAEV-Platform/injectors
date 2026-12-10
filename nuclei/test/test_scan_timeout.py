@@ -99,10 +99,9 @@ class TestScanTimeout(unittest.TestCase):
 
     # -- the scan --
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_per_inject_timeout_passed_to_nuclei(
-        self, m_builder, _bem, _cl, _ch, m_helper, m_process, _i
+        self, m_builder, _cl, _ch, m_helper, m_process, _i
     ):
         injector = self._injector(m_helper, deployment=540, settings={})
         m_builder.return_value.build.return_value = ["nuclei", "-jsonl"]
@@ -119,10 +118,9 @@ class TestScanTimeout(unittest.TestCase):
             ["nuclei", "-jsonl"], b"10.0.0.1\n", timeout=1800
         )
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_timeout_keeps_partial_findings(
-        self, m_builder, _bem, _cl, _ch, m_helper, m_process, _i
+        self, m_builder, _cl, _ch, m_helper, m_process, _i
     ):
         injector = self._injector(m_helper, deployment=540, settings={})
         injector.parser = NucleiOutputParser()
@@ -153,10 +151,9 @@ class TestScanTimeout(unittest.TestCase):
             "source: deployment variable NUCLEI_SCAN_TIMEOUT", str(ctx.exception)
         )
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_timeout_reports_coverage_at_cut_off(
-        self, m_builder, _bem, _cl, _ch, m_helper, m_process, _i
+        self, m_builder, _cl, _ch, m_helper, m_process, _i
     ):
         injector = self._injector(m_helper, deployment=None, settings=_settings(61))
         injector.parser = NucleiOutputParser()
@@ -202,19 +199,17 @@ class TestScanTimeout(unittest.TestCase):
             c.kwargs["data"]["execution_message"]
             for c in injector.helper.api.inject.execution_callback.call_args_list
         ]
-        # Start trace with the limit and its source, then the queued target.
+        # A cut scan states the limit and its source.
         self.assertIn(
             "scan time limit: 3600 s (source: platform inject execution threshold "
             "(61 min) minus 60 s)",
             traces,
         )
-        self.assertIn("target 10.0.0.1 queued for nuclei scan", traces)
         self.assertFalse(any("executed against" in t for t in traces))
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_completed_scan_reports_coverage(
-        self, m_builder, _bem, _cl, _ch, m_helper, m_process, _i
+        self, m_builder, _cl, _ch, m_helper, m_process, _i
     ):
         injector = self._injector(m_helper, deployment=900, settings={})
         injector.parser = NucleiOutputParser()

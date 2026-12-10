@@ -219,7 +219,7 @@ class TestManualAssets(unittest.TestCase):
 
         self.assertEqual(attached[0].asset_id, "a1")
         data = instance.helper.api.inject.execution_callback.call_args.kwargs["data"]
-        self.assertEqual(data["execution_status"], module.WARNING)
+        self.assertEqual(data["execution_status"], module.ExecutionStatus.WARNING)
         self.assertIn("no per-target expectation", data["execution_message"])
         self.assertIn("asset group", data["execution_message"])
         self.assertIn("a.test (asset web)", data["execution_message"])

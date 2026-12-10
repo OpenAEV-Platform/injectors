@@ -4,8 +4,10 @@ import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pyoaev.signatures.types import ExecutionStatus
+
 import nmap.openaev_nmap as module
-from injector_common.outcomes import ERROR, NOT_SCANNED, WARNING
+from injector_common.outcomes import NOT_SCANNED
 from injector_common.scan_budget import DEFAULT_SCAN_TIMEOUT, THRESHOLD_SETTING_KEY
 from injector_common.targets import Targets
 from nmap.configuration.nmap_configs import ConfigLoaderNmap
@@ -117,7 +119,7 @@ class TestSalvagePartial(unittest.TestCase):
             _three_targets(),
             time_limit_seconds=540,
         )
-        self.assertEqual(result["status"], WARNING)
+        self.assertEqual(result["status"], ExecutionStatus.WARNING)
         self.assertEqual(result["outputs"]["ports"], [22])
         states = {o.resolution.target: o for o in result["outcomes"]}
         self.assertTrue(states["10.0.0.1"].scanned)
@@ -134,7 +136,7 @@ class TestSalvagePartial(unittest.TestCase):
             _three_targets(),
             time_limit_seconds=60,
         )
-        self.assertEqual(result["status"], ERROR)
+        self.assertEqual(result["status"], ExecutionStatus.ERROR)
         self.assertTrue(all(not o.scanned for o in result["outcomes"]))
 
 
@@ -196,7 +198,7 @@ class TestScanTimeLimit(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 60)
         self.assertEqual(_flag(args[0], "--host-timeout"), "300s")
         self.assertEqual(_flag(args[0], "--max-retries"), "2")
-        self.assertEqual(result["status"], WARNING)
+        self.assertEqual(result["status"], ExecutionStatus.WARNING)
         # #575: the TIMEOUT message and the start trace name the source.
         self.assertIn(
             "60 s scan time limit (source: deployment variable NMAP_SCAN_TIMEOUT)",

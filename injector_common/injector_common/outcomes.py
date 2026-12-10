@@ -1,9 +1,9 @@
 """Per-target outcomes of a batch network scan and the global status they imply.
 
-Batch network injectors (nmap, nuclei, netexec) run one command over every target and
-send one global ``complete`` callback. The helpers here let them report, after the run,
-what happened to each target (one target-scoped trace per asset-backed target) and
-derive a global status that reflects partial success instead of a binary SUCCESS/ERROR.
+Batch network injectors run one command over every target. The helpers here report what
+happened to each target (one trace per asset-backed target, its ``complete`` through a
+``TargetCompletion``) and derive a global status that reflects partial success instead
+of a binary SUCCESS/ERROR.
 
 The tool-specific part (reading the tool's output into a ``TargetOutcome`` per target)
 stays in each injector; nmap is the reference implementation.
@@ -14,22 +14,16 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Union
 
 from pyoaev.helpers import OpenAEVInjectorHelper
+from pyoaev.signatures.types import ExecutionStatus
 
-from injector_common.callbacks import call_with_retry
 from injector_common.inject_gone import InjectGoneError, is_inject_gone
+from injector_common.target_completion import TargetCompletion, TargetTrace
 from injector_common.targets import (
     NO_RESULT_REASON,
     MissedTarget,
     SkippedAsset,
     TargetResolution,
 )
-
-# Execution trace statuses understood by the platform (ExecutionTraceStatus).
-# WARNING counts as a successful execution; INFO is not counted.
-EXECUTED = "EXECUTED"
-WARNING = "WARNING"
-ERROR = "ERROR"
-INFO = "INFO"
 
 HOST_UP = "up"
 HOST_DOWN = "down"
@@ -75,8 +69,16 @@ class TargetOutcome:
         return cls(missed.resolution, NOT_SCANNED, reason=missed.reason)
 
     @property
-    def status(self) -> str:
-        return EXECUTED if self.state == HOST_UP else WARNING
+    def status(self) -> ExecutionStatus:
+        return (
+            ExecutionStatus.EXECUTED
+            if self.state == HOST_UP
+            else ExecutionStatus.WARNING
+        )
+
+    @property
+    def target_trace(self) -> TargetTrace:
+        return TargetTrace(self.status, self.describe())
 
     @property
     def scanned(self) -> bool:
@@ -126,15 +128,15 @@ class ScanSummary:
         return bool(self.exit_code) and self.scanned == 0
 
     @property
-    def status(self) -> str:
+    def status(self) -> ExecutionStatus:
         """EXECUTED when every target answered; ERROR when the tool exited non-zero
         and no target was scanned; WARNING (a success on the platform) when some
         were missed or the tool exited non-zero with partial results kept."""
         if self.failed:
-            return ERROR
+            return ExecutionStatus.ERROR
         if self.missed or self.exit_code:
-            return WARNING
-        return EXECUTED
+            return ExecutionStatus.WARNING
+        return ExecutionStatus.EXECUTED
 
     def headline(self) -> str:
         text = (
@@ -193,42 +195,29 @@ def send_target_outcome_traces(
     inject_id: str,
     outcomes: Optional[Iterable[TargetOutcome]],
     start: float,
+    *,
+    completion: Optional[TargetCompletion] = None,
 ) -> None:
-    """One ``command_execution`` trace per asset-backed target with its outcome,
-    scoped to the asset through ``execution_context_identifiers`` so the platform
-    lists it under that target. A target without an asset (manual target) gets a
-    trace only when it was not scanned; its other outcomes are in the global counts.
-    The ``complete`` callback stays global and is sent by the caller.
+    """One trace per asset-backed target with its outcome, scoped to the asset through
+    ``execution_context_identifiers`` so the platform lists it under that target. A
+    target without an asset (manual target) gets a trace only when it was not scanned;
+    its other outcomes are in the global counts. Through ``completion``, it gives the
+    asset's result.
     """
     logger = helper.injector_logger
+    completion = completion or _traces_only(helper, inject_id)
     sent = 0
     for outcome in outcomes or []:
         asset_id = outcome.resolution.asset_id
         if not asset_id and outcome.scanned:
             continue
-        message = outcome.describe()
-        data = {
-            "execution_message": message,
-            "execution_status": outcome.status,
-            "execution_duration": int(time.time() - start),
-            "execution_action": "command_execution",
-        }
-        if asset_id:
-            data["execution_context_identifiers"] = [asset_id]
+        trace = outcome.target_trace
         if outcome.scanned:
-            logger.debug(message)
+            logger.debug(trace.message)
         else:
-            logger.warning(message)
+            logger.warning(trace.message)
         try:
-            # A transient network error must not lose a result the scan took
-            # minutes to get: bounded retry (injector_common.callbacks).
-            call_with_retry(
-                lambda: helper.api.inject.execution_callback(
-                    inject_id=inject_id, data=data
-                ),
-                logger,
-                f"Target outcome trace for '{outcome.resolution.target}'",
-            )
+            completion.send_asset_trace(asset_id, trace, int(time.time() - start))
             sent += 1
         except Exception as exc:  # noqa: BLE001
             # A 404 means the inject was deleted: stop at the first one.
@@ -242,29 +231,33 @@ def send_target_outcome_traces(
         logger.info(f"Sent {sent} target outcome trace(s) for inject {inject_id}")
 
 
+def _traces_only(helper: OpenAEVInjectorHelper, inject_id: str) -> TargetCompletion:
+    # No asset expected: every trace stays intermediate.
+    return TargetCompletion(helper, inject_id, [], label="Target")
+
+
 def send_skipped_asset_traces(
     helper: OpenAEVInjectorHelper,
     inject_id: str,
     skipped: Optional[Iterable[SkippedAsset]],
     start: float,
+    *,
+    completion: Optional[TargetCompletion] = None,
 ) -> int:
-    """One ``WARNING`` ``command_execution`` trace per asset that got no target value
-    (so it was never scanned), on that asset, with the reason and the target property:
-    '<asset>: not scanned, <reason> (target property <selector>)'. Returns the number of
-    traces sent. The injector logger line written at extraction stays."""
+    """One ``WARNING`` trace per asset that got no target value (so it was never
+    scanned), on that asset, with the reason and the target property:
+    '<asset>: not scanned, <reason> (target property <selector>)'. Through
+    ``completion`` it is the asset's result. Returns the number of traces sent."""
     logger = helper.injector_logger
+    completion = completion or _traces_only(helper, inject_id)
     sent = 0
     for asset in skipped or []:
-        data = {
-            "execution_message": _cap(asset.describe()),
-            "execution_status": WARNING,
-            "execution_duration": int(time.time() - start),
-            "execution_action": "command_execution",
-        }
-        if asset.asset_id:
-            data["execution_context_identifiers"] = [asset.asset_id]
         try:
-            helper.api.inject.execution_callback(inject_id=inject_id, data=data)
+            completion.send_asset_trace(
+                asset.asset_id,
+                TargetTrace(ExecutionStatus.WARNING, _cap(asset.describe())),
+                int(time.time() - start),
+            )
             sent += 1
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -276,36 +269,20 @@ def send_skipped_asset_traces(
     return sent
 
 
-def send_scan_progress_trace(
+def send_scan_started_trace(
     helper: OpenAEVInjectorHelper,
     inject_id: str,
-    target_count: int,
     *,
     label: str,
     start: float,
 ) -> None:
-    """INFO trace before a batch run: how many targets it covers, and the platform
-    timeout a long run may hit (a result sent after it is recorded, but the inject
-    keeps the timed-out error status).
-
-    The injector does not know the threshold the platform applies (environment,
-    Settings > Parameters or configuration default), so the trace names the setting
-    and never a value: the platform's own timeout trace states the minutes applied."""
-    if target_count <= 0:
-        return
+    """INFO trace before the run; a deleted inject aborts it there."""
     try:
         helper.api.inject.execution_callback(
             inject_id=inject_id,
             data={
-                "execution_message": (
-                    f"{label}: {target_count} target(s) in one run. The platform "
-                    f"finalizes an inject still running after the {THRESHOLD_SETTING} "
-                    "minutes set on the platform as timed out (its timeout trace "
-                    "states the minutes applied); a result sent later is recorded "
-                    "but the inject stays in error. For a large group, check that "
-                    "setting or split the group."
-                ),
-                "execution_status": INFO,
+                "execution_message": f"{label} started",
+                "execution_status": ExecutionStatus.INFO,
                 "execution_duration": int(time.time() - start),
                 "execution_action": "command_execution",
             },

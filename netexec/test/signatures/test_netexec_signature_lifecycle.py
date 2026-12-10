@@ -210,8 +210,7 @@ class SignatureLifecycleTest(TestCase):
         """
         Given an inject targeting two asset-backed endpoints
         When process_message runs the batched NetExec command
-        Then a target-scoped execution trace is emitted per asset id, so each
-        endpoint's result view shows the run reached it.
+        Then each asset gets its result trace, then its own complete, as with agents.
         """
         injector = self._make_injector()
         data, _ = _build_data(["10.0.0.1", "10.0.0.2"])
@@ -236,13 +235,21 @@ class SignatureLifecycleTest(TestCase):
         target_calls = [
             c for c in calls if c.kwargs["data"].get("execution_context_identifiers")
         ]
-        self.assertEqual(len(target_calls), 2)
-        identifiers = sorted(
-            c.kwargs["data"]["execution_context_identifiers"][0] for c in target_calls
+        self.assertEqual(
+            sorted(
+                (
+                    c.kwargs["data"]["execution_context_identifiers"][0],
+                    c.kwargs["data"]["execution_action"],
+                )
+                for c in target_calls
+            ),
+            [
+                ("asset-1", "command_execution"),
+                ("asset-1", "complete"),
+                ("asset-2", "command_execution"),
+                ("asset-2", "complete"),
+            ],
         )
-        self.assertEqual(identifiers, ["asset-1", "asset-2"])
-        for c in target_calls:
-            self.assertEqual(c.kwargs["data"]["execution_action"], "command_execution")
 
 
 class NetexecSignatureTypesTest(TestCase):

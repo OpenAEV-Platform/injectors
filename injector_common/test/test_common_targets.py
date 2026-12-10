@@ -298,7 +298,7 @@ class CommonTargetsTest(TestCase):
             seen.describe(), "asset a4: seen IP 74.234.220.121 (automatic)"
         )
 
-    def test_extract_targets_keeps_resolutions_and_message_shows_them(self):
+    def test_extract_targets_keeps_resolutions(self):
         data = {
             "injection": {"inject_content": {}},
             ASSETS_KEY_RABBITMQ: [self.asset_hostname, self.asset_seen_and_local_ip],
@@ -307,28 +307,6 @@ class CommonTargetsTest(TestCase):
         self.assertEqual(
             [(r.target, r.value_property) for r in result.resolutions],
             [("host.local", "hostname"), ("74.234.220.121", "seen_ip")],
-        )
-        message = Targets.build_execution_message(
-            "assets", data, ["nmap", "-sS"], target_results=result
-        )
-        self.assertEqual(
-            message,
-            "nmap -sS\nResolved targets:\n"
-            "- asset a1: hostname host.local (automatic, agentless)\n"
-            "- asset a4: seen IP 74.234.220.121 (automatic)",
-        )
-
-    def test_message_unchanged_for_explicit_properties(self):
-        data = {
-            "injection": {"inject_content": {}},
-            ASSETS_KEY_RABBITMQ: [self.asset_local_ip],
-        }
-        result = Targets.extract_targets("assets", "local_ip", data, self.mock_helper)
-        self.assertEqual(
-            Targets.build_execution_message(
-                "assets", data, ["nmap"], target_results=result
-            ),
-            "nmap",
         )
 
     def test_missed_targets_by_value(self):
@@ -414,10 +392,6 @@ class CommonTargetsTest(TestCase):
         self.assertEqual(result.skipped, [])
         self.assertEqual(result.skipped_summary(), "")
         self.assertEqual(result.describe_skipped(), "")
-        message = Targets.build_execution_message(
-            "assets", {}, ["nmap", "10.0.0.1"], result
-        )
-        self.assertEqual(message, "nmap 10.0.0.1")
 
     def test_skip_reasons_by_property(self):
         self.assertEqual(
@@ -440,18 +414,15 @@ class CommonTargetsTest(TestCase):
             "no usable value: agentless with no hostname; no seen IP; no local IP",
         )
 
-    def test_skipped_assets_in_execution_message(self):
+    def test_describe_skipped_lists_each_asset(self):
         assets = [
             {"asset_id": "a1", "asset_seen_ip": "10.0.0.1"},
             {"asset_id": "a2", "asset_name": "db-02"},
         ]
         result = self._extract(assets, "seen_ip")
-        message = Targets.build_execution_message(
-            "assets", {}, ["nmap", "10.0.0.1"], result
-        )
         self.assertEqual(
-            message,
-            "nmap 10.0.0.1\n1 of 2 assets skipped\n"
+            result.describe_skipped(),
+            "1 of 2 assets skipped\n"
             "- db-02: not scanned, no seen IP (target property seen_ip)",
         )
 

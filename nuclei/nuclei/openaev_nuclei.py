@@ -15,6 +15,10 @@ from pyoaev.signatures.models import ExecutionDetails
 
 from injector_common.dump_config import intercept_dump_argument
 from injector_common.inject_gone import abort_on_inject_gone, is_inject_gone
+from injector_common.outcomes import (
+    send_scan_started_trace,
+    send_skipped_asset_traces,
+)
 from injector_common.scan_budget import (  # noqa: F401 (re-exported for tests)
     DEFAULT_SCAN_TIMEOUT,
     SCAN_TIMEOUT_FIELD,
@@ -23,8 +27,8 @@ from injector_common.scan_budget import (  # noqa: F401 (re-exported for tests)
     resolve_scan_timeout,
     send_scan_time_limit_trace,
 )
+from injector_common.target_completion import TargetCompletion
 from injector_common.targets import Targets
-from injector_common.traces import send_per_target_traces
 from nuclei.configuration.config_loader import ConfigLoader
 from nuclei.helpers.nuclei_command_builder import NucleiCommandBuilder
 from nuclei.helpers.nuclei_output_parser import NucleiOutputParser
@@ -200,43 +204,10 @@ class OpenAEVNuclei:
                 "Executing nuclei with: " + " ".join(shown_args)
             )
 
-            callback_data = {
-                "execution_message": Targets.build_execution_message(
-                    selector_key=msg_data.selector_key,
-                    data=msg_data.raw_data,
-                    command_args=shown_args,
-                ),
-                "execution_status": "INFO",
-                "execution_duration": int(time.time() - start),
-                "execution_action": "command_execution",
-            }
-
-            self.helper.api.inject.execution_callback(
-                inject_id=msg_data.inject_id,
-                data=callback_data,
-            )
-
-            # The limit in force and its source, on every scan, cut or not.
             time_limit = self.scan_time_limit_for(msg_data.inject_content)
             scan_timeout = time_limit.seconds
-            send_scan_time_limit_trace(
-                self.helper,
-                msg_data.inject_id,
-                time_limit,
-                DEPLOYMENT_VARIABLE,
-                start,
-            )
-
-            # Per-target traces so each asset-backed endpoint's result view lists
-            # the target; sent before the scan starts, so they say "queued", never
-            # "scanned" (Nuclei may not reach a target before the time limit).
-            send_per_target_traces(
-                self.helper,
-                msg_data.inject_id,
-                msg_data.target_results.ip_to_asset_id_map,
-                label="nuclei scan",
-                start=start,
-                message="target {target} queued for {label}",
+            send_scan_started_trace(
+                self.helper, msg_data.inject_id, label="nuclei scan", start=start
             )
 
             input_data = ("\n".join(targets) + "\n").encode("utf-8")
@@ -252,6 +223,13 @@ class OpenAEVNuclei:
                 # A hung scan must not block the consumer forever: Nuclei's own
                 # -timeout is per-request, so only this ceiling bounds the run.
                 # The JSONL findings Nuclei wrote before the kill are kept.
+                send_scan_time_limit_trace(
+                    self.helper,
+                    msg_data.inject_id,
+                    time_limit,
+                    DEPLOYMENT_VARIABLE,
+                    start,
+                )
                 stderr_tail = _decode(exc.stderr)
                 self.helper.injector_logger.error(
                     f"Nuclei scan timed out after {scan_timeout}s for inject "
@@ -517,9 +495,20 @@ class OpenAEVNuclei:
                 execution_result_outputs
             )
 
-        self.helper.api.inject.execution_callback(
-            inject_id=msg_data.inject_id, data=callback_data
+        completion = TargetCompletion.of(
+            self.helper,
+            msg_data.inject_id,
+            msg_data.target_results,
+            label="nuclei scan",
         )
+        send_skipped_asset_traces(
+            self.helper,
+            msg_data.inject_id,
+            Targets.skipped_of(msg_data.target_results),
+            start,
+            completion=completion,
+        )
+        completion.complete(callback_data)
 
         if pre_execute_fail_flag:
             return

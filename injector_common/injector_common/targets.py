@@ -6,7 +6,6 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from pyoaev.helpers import OpenAEVInjectorHelper
 
 from injector_common.constants import (
-    ASSET_GROUPS_KEY_RABBITMQ,
     ASSETS_KEY_RABBITMQ,
     TARGETS_KEY,
 )
@@ -549,53 +548,3 @@ class Targets:
             return True
         except (ValueError, TypeError):
             return False
-
-    @staticmethod
-    def build_execution_message(
-        selector_key: str,
-        data: Dict,
-        command_args: List[str],
-        target_results: Optional[TargetExtractionResult] = None,
-    ) -> str:
-        """
-        Return the execution message depending on selector_key.
-        - For 'asset-groups': returns a comma-separated list of asset group names.
-        - For others ('assets', 'manual', etc.): returns the command arguments joined as a string.
-        When target_results is given and targets were resolved with the 'automatic'
-        property, one line per asset names the field used and its value, so the user
-        sees why an asset was reached at a given hostname or address.
-        """
-        if selector_key == "asset-groups":
-            asset_group_names = [
-                g["asset_group_name"]
-                for g in data[ASSET_GROUPS_KEY_RABBITMQ]
-                if g["asset_group_name"]
-            ]
-            group_str = ", ".join(asset_group_names)
-            command_str = " ".join(command_args)
-            message = (
-                f"The inject was executed in {group_str} with command {command_str}"
-            )
-        else:
-            message = " ".join(command_args)
-        message += Targets.describe_resolutions(target_results)
-        if target_results is not None and Targets.skipped_of(target_results):
-            message += "\n" + target_results.describe_skipped()
-        return message
-
-    @staticmethod
-    def describe_resolutions(
-        target_results: Optional[TargetExtractionResult],
-    ) -> str:
-        """'\\nResolved targets:' followed by one line per automatically resolved asset,
-        or an empty string when no target was resolved with the automatic property."""
-        if target_results is None:
-            return ""
-        lines = [
-            f"- {r.describe()}"
-            for r in target_results.resolutions
-            if r.selector == "automatic"
-        ]
-        if not lines:
-            return ""
-        return "\nResolved targets:\n" + "\n".join(lines)

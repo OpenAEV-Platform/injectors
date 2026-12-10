@@ -30,12 +30,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         self.assertIsNotNone(injector.config_loader)
         self.assertEqual(injector.parser, m_parser.return_value)
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_openaev_nuclei_execution(
         self,
         m_builder,
-        m_build_execution_message,
         m_configloader,
         m_confighelper,
         m_helper,
@@ -65,27 +63,11 @@ class TestOpenAEVNuclei(unittest.TestCase):
             content=message_data.inject_content,
             targets=message_data.get_targets.return_value,
         )
-        m_build_execution_message.assert_called_once_with(
-            selector_key=message_data.selector_key,
-            data=message_data.raw_data,
-            command_args=m_builder.return_value.build.return_value,
-        )
         callback = m_helper.return_value.api.inject.execution_callback
-        # The command trace, then the scan time limit trace (#575).
-        self.assertEqual(callback.call_count, 2)
-        callback.assert_any_call(
-            inject_id=message_data.inject_id,
-            data={
-                "execution_message": m_build_execution_message.return_value,
-                "execution_status": "INFO",
-                "execution_duration": ANY,
-                "execution_action": "command_execution",
-            },
-        )
+        self.assertEqual(callback.call_count, 1)
         self.assertEqual(
             callback.call_args.kwargs["data"]["execution_message"],
-            "scan time limit: 540 s (source: deployment variable "
-            "NUCLEI_SCAN_TIMEOUT)",
+            "nuclei scan started",
         )
         m_nucleiprocess.nuclei_execute.assert_called_once_with(
             m_builder.return_value.build.return_value,
@@ -98,53 +80,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         )
         self.assertEqual(nuclei_output, m_parser.return_value.parse.return_value)
 
-    @patch.object(module.Targets, "build_execution_message")
-    @patch.object(module, "NucleiCommandBuilder")
-    def test_openaev_nuclei_execution_emits_per_target_traces(
-        self,
-        m_builder,
-        m_build_execution_message,
-        m_configloader,
-        m_confighelper,
-        m_helper,
-        m_nucleiprocess,
-        m_parser,
-        m_msgdata,
-        _,
-    ):
-        m_helper.return_value.api = MagicMock()
-        m_helper.return_value.injector_logger = MagicMock()
-        injector = module.OpenAEVNuclei()
-
-        message_data = MagicMock()
-        message_data.inject_id = "inject-id"
-        message_data.get_targets.return_value = ["10.0.0.1", "10.0.0.2"]
-        message_data.target_results.ip_to_asset_id_map = {
-            "10.0.0.1": "asset-1",
-            "10.0.0.2": "asset-2",
-        }
-        m_builder.return_value.build.return_value = ["nuclei", "-jsonl"]
-
-        injector.nuclei_execution(1, message_data)
-
-        calls = m_helper.return_value.api.inject.execution_callback.call_args_list
-        target_calls = [
-            c for c in calls if c.kwargs["data"].get("execution_context_identifiers")
-        ]
-        self.assertEqual(len(target_calls), 2)
-        identifiers = sorted(
-            c.kwargs["data"]["execution_context_identifiers"][0] for c in target_calls
-        )
-        self.assertEqual(identifiers, ["asset-1", "asset-2"])
-        for c in target_calls:
-            self.assertEqual(c.kwargs["data"]["execution_action"], "command_execution")
-
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_openaev_nuclei_execution_timeout_raises_runtime_error(
         self,
         m_builder,
-        m_build_execution_message,
         m_configloader,
         m_confighelper,
         m_helper,
@@ -184,12 +123,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         )
         injector.helper.injector_logger.error.assert_called()
 
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_openaev_nuclei_execution_non_zero_exit_raises_runtime_error(
         self,
         m_builder,
-        m_build_execution_message,
         m_configloader,
         m_confighelper,
         m_helper,
@@ -660,12 +597,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         )
 
     @patch.object(module, "materialize_template_url")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_nuclei_execution_with_template_url(
         self,
         m_builder,
-        m_build_execution_message,
         m_materialize,
         m_configloader,
         m_confighelper,
@@ -706,12 +641,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         self.assertFalse(os.path.exists(tmp))
 
     @patch.object(module, "materialize_template_url")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_nuclei_execution_template_url_rejected(
         self,
         m_builder,
-        m_build_execution_message,
         m_materialize,
         m_configloader,
         m_confighelper,
@@ -739,12 +672,10 @@ class TestOpenAEVNuclei(unittest.TestCase):
         m_builder.assert_not_called()
 
     @patch.object(module, "materialize_template_url")
-    @patch.object(module.Targets, "build_execution_message")
     @patch.object(module, "NucleiCommandBuilder")
     def test_nuclei_execution_template_url_validation_fails(
         self,
         m_builder,
-        m_build_execution_message,
         m_materialize,
         m_configloader,
         m_confighelper,
