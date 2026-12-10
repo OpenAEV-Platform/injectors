@@ -1,5 +1,6 @@
 import json
 import subprocess
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -42,8 +43,18 @@ class TestRunSClient(unittest.TestCase):
             (result.returncode, result.stdout, result.stderr), (0, "out", "")
         )
         self.assertFalse(result.timed_out)
-        self.assertEqual(m_run.call_args.kwargs["timeout"], 5)
+        self.assertGreater(m_run.call_args.kwargs["timeout"], 4)
+        self.assertLessEqual(m_run.call_args.kwargs["timeout"], 5)
         self.assertEqual(m_run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    @patch.object(runner_module.subprocess, "run")
+    def test_no_free_slot_within_the_timeout(self, m_run):
+        slots = threading.BoundedSemaphore(1)
+        slots.acquire()
+        with patch.object(runner_module, "_HANDSHAKE_SLOTS", slots):
+            result = runner_module.run_s_client(["openssl"], 0.01)
+        self.assertTrue(result.timed_out)
+        m_run.assert_not_called()
 
     @patch.object(runner_module.subprocess, "run")
     def test_timeout(self, m_run):

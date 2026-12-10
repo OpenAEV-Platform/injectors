@@ -49,6 +49,7 @@ LEGACY_VERSIONS = ("TLSv1.0", "TLSv1.1")
 # Attempts of a handshake whose connection fails, and the pause before each retry.
 CONNECTION_ATTEMPTS = 3
 RETRY_DELAYS = (1.0, 3.0)
+SCAN_TIME_LIMIT_REACHED = "scan time limit reached"
 
 _PROTOCOL = re.compile(r"^\s*Protocol\s*:\s*(\S+)", re.MULTILINE)
 _NEW_LINE = re.compile(r"^New,\s*(\S+),\s*Cipher is\s*(\S+)", re.MULTILINE)
@@ -284,8 +285,12 @@ def probe_endpoint(
     clock: Callable[[], float] = time.time,
 ) -> EndpointReport:
     """Every handshake of one endpoint, in order: main, then one per version. A
-    failed connection is tried again, never past ``deadline``."""
+    failed connection is tried again. No handshake starts or runs past
+    ``deadline``: the endpoint then gets no verdict."""
     report = EndpointReport(host=host, port=port, asset_id=asset_id)
+
+    def budget() -> float:
+        return timeout if deadline is None else min(timeout, deadline - clock())
 
     def may_wait(delay: float) -> bool:
         return deadline is None or clock() + delay < deadline
@@ -294,12 +299,15 @@ def probe_endpoint(
         return _handshake(
             runner,
             s_client_args(host, port, server_name, extra),
-            timeout,
+            budget,
             sleep,
             lambda result, delay: may_wait(delay)
             and (retry_reset or not is_connection_reset(result)),
         )
 
+    if budget() <= 0:
+        report.error = SCAN_TIME_LIMIT_REACHED
+        return report
     main = handshake(["-groups", CLIENT_GROUPS, "-showcerts"])
     if not handshake_succeeded(main):
         report.error = _error_of(main)
@@ -316,6 +324,9 @@ def probe_endpoint(
         report.certificates = analyze_chain(split_pem_chain(main.stdout))
     accepted = []
     for version, flags in TLS_VERSIONS.items():
+        if budget() <= 0:
+            report.error = f"{version} not checked: {SCAN_TIME_LIMIT_REACHED}"
+            return report
         # A reset on a pinned version is the server's answer: not accepted.
         result = handshake(flags, retry_reset=False)
         if handshake_succeeded(result) or version == report.negotiated_version:
@@ -334,16 +345,23 @@ def probe_endpoint(
 def _handshake(
     runner: Runner,
     args: List[str],
-    timeout: float,
+    budget: Callable[[], float],
     sleep: Callable[[float], None],
     may_retry: Callable[[HandshakeResult, float], bool],
 ) -> HandshakeResult:
     """One handshake, run again while its connection fails and ``may_retry`` allows
-    it, at most CONNECTION_ATTEMPTS times."""
-    result = runner(args, timeout)
+    it, at most CONNECTION_ATTEMPTS times. A handshake that got a cipher is kept,
+    even when the connection then fails on shutdown."""
+    result = runner(args, budget())
     for delay in RETRY_DELAYS[: CONNECTION_ATTEMPTS - 1]:
-        if not is_connection_failure(result) or not may_retry(result, delay):
+        if (
+            handshake_succeeded(result)
+            or not is_connection_failure(result)
+            or not may_retry(result, delay)
+        ):
             break
         sleep(delay)
-        result = runner(args, timeout)
+        if budget() <= 0:
+            break
+        result = runner(args, budget())
     return result

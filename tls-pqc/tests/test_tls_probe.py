@@ -291,6 +291,72 @@ class TestProbeEndpoint(unittest.TestCase):
         self.assertFalse(report.reachable)
         self.assertEqual(len(calls), 1)
 
+    def test_an_eof_before_any_answer_is_a_failed_connection(self):
+        leaf, ca = chain(ec_key(ec.SECP384R1), ec_key(ec.SECP384R1))
+        ready = ok(TLS13_HYBRID.format(chain=leaf + ca))
+        eof = failed("unexpected eof while reading")
+        main = [eof, ready]
+
+        def answer(args, timeout):
+            if "-showcerts" in args:
+                return main.pop(0)
+            return ready if "-tls1_2" in args or "-tls1_3" in args else eof
+
+        report = module.probe_endpoint(
+            "busy.test", 443, server_name="busy.test", runner=answer, sleep=no_sleep
+        )
+
+        # The main handshake is tried again; an EOF on a pinned version is the
+        # server's answer, as a reset is: not accepted.
+        self.assertTrue(report.pqc_ready)
+        self.assertEqual(report.accepted_versions, ["TLSv1.2", "TLSv1.3"])
+
+    def test_a_handshake_that_got_a_cipher_is_not_run_again(self):
+        leaf, ca = chain(ec_key(ec.SECP384R1), ec_key(ec.SECP384R1))
+        shutdown_reset = HandshakeResult(
+            returncode=1,
+            stdout=TLS13_HYBRID.format(chain=leaf + ca),
+            stderr="read:errno=104",
+        )
+        calls = []
+
+        def answer(args, timeout):
+            calls.append(args)
+            if "-showcerts" in args or "-tls1_2" in args or "-tls1_3" in args:
+                return shutdown_reset
+            return ok(FAILED)
+
+        report = module.probe_endpoint(
+            "ready.test", 443, server_name="ready.test", runner=answer, sleep=no_sleep
+        )
+
+        self.assertTrue(report.pqc_ready)
+        self.assertEqual(sum("-showcerts" in args for args in calls), 1)
+
+    def test_no_handshake_starts_past_the_deadline(self):
+        now = [100.0]
+        main = ok(TLS12_CLASSICAL.format(chain=""))
+        calls = []
+
+        def answer(args, timeout):
+            calls.append(args)
+            now[0] = 200.0  # the main handshake used up the scan budget
+            return main
+
+        report = module.probe_endpoint(
+            "slow.test",
+            443,
+            server_name="slow.test",
+            runner=answer,
+            sleep=no_sleep,
+            deadline=150.0,
+            clock=lambda: now[0],
+        )
+
+        self.assertFalse(report.reachable)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(report.error, "TLSv1.0 not checked: scan time limit reached")
+
     def test_legacy_only_endpoint_is_reachable(self):
         # The main handshake (1.2 or 1.3) fails, TLS 1.0 still answers.
         legacy = ok(TLS12_CLASSICAL.format(chain=""))
