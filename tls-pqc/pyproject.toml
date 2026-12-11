@@ -17,7 +17,7 @@ packages = [
 [tool.poetry.dependencies]
 pyoaev = "3.261210.0"
 pydantic = "^2.11.3"
-cryptography = "^46.0.0"
+cryptography = "^51.0.0"
 
 [tool.poetry.dependencies.injector_common]
 path = "../injector_common"
