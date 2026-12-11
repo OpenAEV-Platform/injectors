@@ -207,11 +207,7 @@ class OpenAEVNuclei:
             time_limit = self.scan_time_limit_for(msg_data.inject_content)
             scan_timeout = time_limit.seconds
             send_scan_started_trace(
-                self.helper,
-                msg_data.inject_id,
-                label="nuclei scan",
-                start=start,
-                command_args=shown_args,
+                self.helper, msg_data.inject_id, label="nuclei scan", start=start
             )
 
             input_data = ("\n".join(targets) + "\n").encode("utf-8")

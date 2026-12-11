@@ -78,14 +78,8 @@ class OpenAEVNmap:
         send_skipped_asset_traces(
             self.helper, msg_data.inject_id, skipped, start, completion=completion
         )
-        # The started trace carries the command line: the execution panel of the
-        # inject shows the exact nmap command that runs (openaev#10508).
         send_scan_started_trace(
-            self.helper,
-            msg_data.inject_id,
-            label="nmap scan",
-            start=start,
-            command_args=nmap_args,
+            self.helper, msg_data.inject_id, label="nmap scan", start=start
         )
 
         # Each host is reported the moment nmap finishes it (its <host> element is
