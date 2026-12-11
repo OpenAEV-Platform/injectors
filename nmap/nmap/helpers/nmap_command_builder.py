@@ -15,6 +15,11 @@ from nmap.contracts.nmap_constants import (
     TIMING_KEY,
     TIMING_TEMPLATES,
     TOP_PORTS_KEY,
+    UDP_CONTRACTS,
+    UDP_DEFAULT_MAX_RETRIES,
+    UDP_DEFAULT_TOP_PORTS,
+    UDP_SCAN_CONTRACT,
+    UDP_VERSION_SCAN_CONTRACT,
 )
 
 # A port list as nmap takes it: numbers and ranges, optionally prefixed by a protocol
@@ -58,6 +63,28 @@ class NmapCommandBuilder:
             if default is None or int(default) == 0:
                 continue
             merged[key] = str(int(default))
+        return merged
+
+    @staticmethod
+    def udp_defaults(options: Optional[Dict], defaults: Optional[Dict]) -> Dict:
+        """The safe defaults of a UDP scan: nmap waits for every silent UDP port and
+        retries it, so an unbounded scan of a host takes hours. On top of the
+        deployment defaults, an inject that names neither ports nor top ports scans
+        the UDP_DEFAULT_TOP_PORTS most common ports, and the retries per port are at
+        most UDP_DEFAULT_MAX_RETRIES (a lower deployment value is kept). An explicit
+        value on the inject still wins."""
+        merged = dict(defaults or {})
+        retries = merged.get(MAX_RETRIES_KEY)
+        if (
+            retries is None
+            or int(retries) == 0
+            or int(retries) > UDP_DEFAULT_MAX_RETRIES
+        ):
+            merged[MAX_RETRIES_KEY] = UDP_DEFAULT_MAX_RETRIES
+        if not NmapCommandBuilder._text(
+            options, PORTS_KEY
+        ) and not NmapCommandBuilder._text(options, TOP_PORTS_KEY):
+            merged[TOP_PORTS_KEY] = UDP_DEFAULT_TOP_PORTS
         return merged
 
     @staticmethod
@@ -124,7 +151,10 @@ class NmapCommandBuilder:
         """Build a list of nmap command-line arguments for a given contract.
 
         ``defaults`` maps a tuning field to the value used when the inject leaves it
-        empty (the injector's safe defaults: --host-timeout, --max-retries)."""
+        empty (the injector's safe defaults: --host-timeout, --max-retries). A UDP
+        contract adds its own bounds (udp_defaults)."""
+        if contract_id in UDP_CONTRACTS:
+            defaults = NmapCommandBuilder.udp_defaults(options, defaults)
         options = NmapCommandBuilder.with_defaults(options, defaults)
         args = ["nmap", "-Pn"]
 
@@ -138,6 +168,15 @@ class NmapCommandBuilder:
             # Service/version detection: nmap probes each open port instead of
             # naming its service from the static port table.
             args += ["-sS", "-sV"]
+        elif contract_id == UDP_SCAN_CONTRACT:
+            # UDP scan: a port in the list prefixed U: is scanned as UDP. With
+            # --reason below, a port that never replied (open|filtered, no-response)
+            # stays distinct from one closed by an ICMP port unreachable.
+            args.append("-sU")
+        elif contract_id == UDP_VERSION_SCAN_CONTRACT:
+            # UDP scan plus version probes: a service that answers its protocol's
+            # probe turns an open|filtered port into open with the service named.
+            args += ["-sU", "-sV"]
         # --reason: the XML report then carries why each port is filtered (no reply,
         # an ICMP unreachable, a reset), which the outcome of a silent host names.
         args += NmapCommandBuilder.tuning_args(options)

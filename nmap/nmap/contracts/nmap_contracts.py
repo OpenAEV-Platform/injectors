@@ -43,6 +43,10 @@ from nmap.contracts.nmap_constants import (
     TIMING_TEMPLATES,
     TOP_PORTS_KEY,
     TYPE,
+    UDP_DEFAULT_MAX_RETRIES,
+    UDP_DEFAULT_TOP_PORTS,
+    UDP_SCAN_CONTRACT,
+    UDP_VERSION_SCAN_CONTRACT,
 )
 
 _TIMING_LABELS = {
@@ -171,6 +175,30 @@ class NmapContracts:
             label="Ports to scan (-p, e.g. 22,80,443,8000-8100; instead of top ports)",
             mandatory=False,
         )
+        # The UDP contracts bound the scan on their own: nmap waits for each silent
+        # UDP port, so the same keys carry UDP defaults and say so.
+        udp_max_retries = ContractText(
+            key=MAX_RETRIES_KEY,
+            label=(
+                "Max retries per port (--max-retries, empty = "
+                f"{UDP_DEFAULT_MAX_RETRIES} for UDP, or the deployment default "
+                "NMAP_DEFAULT_MAX_RETRIES when lower)"
+            ),
+            mandatory=False,
+        )
+        udp_top_ports = ContractText(
+            key=TOP_PORTS_KEY,
+            label=(
+                "Scan the N most common UDP ports (--top-ports, empty = "
+                f"{UDP_DEFAULT_TOP_PORTS} unless ports are set)"
+            ),
+            mandatory=False,
+        )
+        udp_ports = ContractText(
+            key=PORTS_KEY,
+            label="UDP ports to scan (-p, e.g. 53,111,123,161,500; instead of top ports)",
+            mandatory=False,
+        )
         # Whole-run ceiling (seconds). Empty: the deployment value
         # (NMAP_SCAN_TIMEOUT), else derived from the platform inject execution
         # threshold. On expiry the hosts already scanned are kept.
@@ -284,6 +312,28 @@ class NmapContracts:
             )
             .build_fields()
         )
+        udp_contract_fields: List[ContractElement] = (
+            ContractBuilder()
+            .add_fields(
+                [
+                    target_selector,
+                    targets_assets,
+                    target_asset_groups,
+                    target_property_selector,
+                    targets_manual,
+                    timing,
+                    udp_max_retries,
+                    host_timeout,
+                    max_rtt_timeout,
+                    min_rate,
+                    udp_top_ports,
+                    udp_ports,
+                    scan_timeout,
+                    expectations,
+                ]
+            )
+            .build_fields()
+        )
         nmap_contract_outputs: List[ContractOutputElement] = (
             ContractBuilder()
             .add_outputs(
@@ -350,11 +400,44 @@ class NmapContracts:
             domains=[SecurityDomains.NETWORK.value],
             contract_attack_patterns_external_ids=["T1046"],
         )
+        # UDP scan (-sU): a UDP service (rpcbind 111, SNMP 161, NTP 123, DNS 53,
+        # IKE 500) is checked over UDP, never inferred from the TCP port of the same
+        # number. Each port result carries its protocol and nmap's reason.
+        udp_scan_contract = Contract(
+            contract_id=UDP_SCAN_CONTRACT,
+            config=contract_config,
+            label={
+                SupportedLanguage.en: "Nmap - UDP Scan",
+                SupportedLanguage.fr: "Nmap - UDP Scan",
+            },
+            fields=udp_contract_fields,
+            outputs=nmap_contract_outputs,
+            manual=False,
+            domains=[SecurityDomains.NETWORK.value],
+            contract_attack_patterns_external_ids=["T1046"],
+        )
+        # UDP scan plus version probes (-sU -sV): a service that answers its own
+        # protocol's probe is reported open with its name instead of open|filtered.
+        udp_version_scan_contract = Contract(
+            contract_id=UDP_VERSION_SCAN_CONTRACT,
+            config=contract_config,
+            label={
+                SupportedLanguage.en: "Nmap - UDP Scan with service/version detection",
+                SupportedLanguage.fr: "Nmap - UDP Scan avec détection de version",
+            },
+            fields=udp_contract_fields,
+            outputs=nmap_contract_outputs,
+            manual=False,
+            domains=[SecurityDomains.NETWORK.value],
+            contract_attack_patterns_external_ids=["T1046"],
+        )
         return prepare_contracts(
             [
                 syn_scan_contract,
                 tcp_scan_contract,
                 fin_scan_contract,
                 syn_version_scan_contract,
+                udp_scan_contract,
+                udp_version_scan_contract,
             ]
         )

@@ -158,6 +158,87 @@ class NmapOutputParserTest(TestCase):
         self.assertEqual(scan["service"], "missing name")
         self.assertEqual(scan["service_confidence"], "guessed")
 
+    # ----------------------------------------------------------------
+    # UDP: the protocol and nmap's reason travel with the port
+    # ----------------------------------------------------------------
+
+    @staticmethod
+    def _udp_report(*ports: str) -> bytes:
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?><nmaprun scanner="nmap">'
+            '<host><status state="up" reason="user-set"/>'
+            '<address addr="10.0.0.5" addrtype="ipv4"/><ports>'
+            + "".join(ports)
+            + "</ports></host></nmaprun>"
+        ).encode()
+
+    def _udp_parse(self, *ports: str) -> dict:
+        return NmapOutputParser.xmlparse(
+            self._udp_report(*ports),
+            "manual",
+            TargetExtractionResult(ip_to_asset_id_map={}, targets=["10.0.0.5"]),
+        )
+
+    def test_udp_open_port_carries_protocol_and_reason(self):
+        result = self._udp_parse(
+            '<port protocol="udp" portid="111">'
+            '<state state="open" reason="udp-response" reason_ttl="64"/>'
+            '<service name="rpcbind" method="probed" conf="10"/></port>'
+        )
+        scan = result["outputs"]["scan_results"][0]
+        self.assertEqual(scan["port"], 111)
+        self.assertEqual(scan["port_protocol"], "111/udp")
+        self.assertEqual(scan["protocol"], "udp")
+        self.assertEqual(scan["state"], "open")
+        self.assertEqual(scan["reason"], "udp-response")
+        self.assertEqual(scan["service"], "rpcbind, udp open")
+        self.assertEqual(result["outputs"]["ports"], [111])
+        self.assertEqual(result["outcomes"][0].open_ports, 1)
+
+    def test_udp_open_filtered_port_is_reported_with_no_response(self):
+        result = self._udp_parse(
+            '<port protocol="udp" portid="111">'
+            '<state state="open|filtered" reason="no-response" reason_ttl="0"/>'
+            '<service name="rpcbind" method="table" conf="3"/></port>'
+        )
+        scan = result["outputs"]["scan_results"][0]
+        self.assertEqual(scan["port_protocol"], "111/udp")
+        self.assertEqual(scan["state"], "open|filtered")
+        self.assertEqual(scan["reason"], "no-response")
+        self.assertEqual(
+            scan["service"], "rpcbind, guessed from port, udp open|filtered"
+        )
+        # open|filtered is reported, never counted as an open port.
+        self.assertEqual(result["outcomes"][0].open_ports, 0)
+
+    def test_udp_closed_port_on_port_unreachable_is_not_reported(self):
+        result = self._udp_parse(
+            '<port protocol="udp" portid="161">'
+            '<state state="closed" reason="port-unreach" reason_ttl="64"/>'
+            '<service name="snmp" method="table" conf="3"/></port>',
+            '<port protocol="udp" portid="111">'
+            '<state state="open|filtered" reason="no-response" reason_ttl="0"/>'
+            '<service name="rpcbind" method="table" conf="3"/></port>',
+        )
+        reported = [s["port_protocol"] for s in result["outputs"]["scan_results"]]
+        self.assertEqual(reported, ["111/udp"])
+        self.assertEqual(result["outputs"]["ports"], [111])
+
+    def test_tcp_open_filtered_is_still_not_reported(self):
+        """TCP keeps its open-only rule and gets no protocol keys."""
+        result = self._udp_parse(
+            '<port protocol="tcp" portid="22">'
+            '<state state="open|filtered" reason="no-response"/></port>',
+            '<port protocol="tcp" portid="80">'
+            '<state state="open" reason="syn-ack"/>'
+            '<service name="http" method="table" conf="3"/></port>',
+        )
+        scans = result["outputs"]["scan_results"]
+        self.assertEqual([s["port"] for s in scans], [80])
+        self.assertEqual(scans[0]["service"], "http, guessed from port")
+        self.assertNotIn("protocol", scans[0])
+        self.assertNotIn("port_protocol", scans[0])
+
     def test_scan_results_keep_the_chaining_keys(self):
         scan = self._scan_of('<service name="jetdirect" method="table" conf="3"/>')
 
