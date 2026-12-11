@@ -68,6 +68,11 @@ jobs:
           fi
           echo "override=${sha}" >> "$GITHUB_OUTPUT"
 
+      - name: Wait for the pinned pyoaev on PyPI
+        if: ${{ github.ref_type == 'tag' && hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
+        working-directory: ${{ matrix.injector }}
+        run: bash ../scripts/wait_pyoaev.sh
+
       - uses: docker/build-push-action@v4
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
         with:
