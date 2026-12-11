@@ -49,7 +49,26 @@ class _NonregularArtifactClientFactory:
         raise OutputArtifactError("nonregular", command_result=_completed_result())
 
 
-_FORM_VALUES = ("123456789012", "eu-west-1", "SECRET-CANARY", "AKIAEXAMPLEKEYID")
+REFERENCE = "3f1c1e5e-0000-4000-8000-000000000001"
+_ATTACHMENTS = {
+    "credential_references": [REFERENCE],
+    "authorisation_code": "AUTHORISATION-CODE-CANARY",
+}
+_AWS_ACCESS_KEY = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": "AKIAEXAMPLEKEYID",
+        "aws_secret_access_key": "SECRET-CANARY",
+        "aws_default_region": "eu-west-1",
+        "aws_account_id": "123456789012",
+    },
+}
+_CREDENTIAL_VALUES = (
+    "123456789012",
+    "eu-west-1",
+    "SECRET-CANARY",
+    "AKIAEXAMPLEKEYID",
+)
 
 
 def _run_universal_aws(client_factory: Any) -> tuple[str, dict[str, Any]]:
@@ -64,20 +83,16 @@ def _run_universal_aws(client_factory: Any) -> tuple[str, dict[str, Any]]:
         ),
     )
     helper = Mock()
+    helper.api.inject.resolve_attachment_secret.return_value = _AWS_ACCESS_KEY
     injector = ProwlerInjector(config, helper, registry=DEFAULT_PROWLER_CONTRACTS)
     injector.process_message(
         {
             "injection": {
                 "inject_id": "inject-universal",
                 "injector_contract_id": str(stable_contract_id("universal")),
-                "inject_content": {
-                    "prowler_provider": "aws",
-                    "aws_access_key_id": "AKIAEXAMPLEKEYID",
-                    "aws_secret_access_key": "SECRET-CANARY",
-                    "aws_account_id": "123456789012",
-                    "aws_region": "eu-west-1",
-                },
-            }
+                "inject_content": {"prowler_provider": "aws"},
+            },
+            "attachments": _ATTACHMENTS,
         }
     )
     data = helper.api.inject.execution_callback.call_args.kwargs["data"]
@@ -93,13 +108,13 @@ def test_universal_run_without_findings_succeeds_with_its_selection() -> None:
     assert "filters: base" in trace
 
 
-def test_universal_failure_trace_reports_selection_not_form_values() -> None:
-    """A failed universal AWS run keeps its selection but no submitted form values."""
+def test_universal_failure_trace_reports_selection_not_credential_values() -> None:
+    """A failed universal AWS run keeps its selection but no credential values."""
     trace, data = _run_universal_aws(_NonregularArtifactClientFactory())
 
     assert data["execution_status"] == "ERROR"
     assert "Error code: output_artifact_nonregular" in trace
     assert "selected_provider: aws" in trace
     assert "filters: base" in trace
-    for form_value in _FORM_VALUES:
-        assert form_value not in trace
+    for credential_value in _CREDENTIAL_VALUES:
+        assert credential_value not in trace

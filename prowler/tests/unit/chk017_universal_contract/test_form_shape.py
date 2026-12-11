@@ -27,7 +27,13 @@ _EXPECTED_PROVIDER_CHOICES = {
     "gcp": "GCP",
     "kubernetes": "Kubernetes",
 }
-_CREDENTIAL_MANAGER_PROVIDERS = ["aws", "azure", "gcp"]
+_FIXED_CREDENTIAL_TYPES = {
+    "aws": "CLOUD_AWS",
+    "azure": "CLOUD_AZURE",
+    "gcp": "CLOUD_GCP",
+    # No credential type maps to Kubernetes: its picker lists every credential.
+    "kubernetes": None,
+}
 _EXPECTED_SERVICE_CHOICES = {
     "aws": {
         "__none__": "None (base scan)",
@@ -76,27 +82,6 @@ def _serialized() -> dict[str, Any]:
     return cast("dict[str, Any]", json.loads(str(item["contract_content"])))
 
 
-def _expected_credential_fields() -> list[tuple[str, str, str, str, bool]]:
-    """Derive the 15 credential fields from the four fixed provider contracts.
-
-    The fixed contracts also expose a credential reference: the pyoaev-pinned
-    key allows exactly one copy. It is excluded here and asserted on its own in
-    ``test_single_credential_reference_for_the_credential_manager``.
-    """
-    expected: list[tuple[str, str, str, str, bool]] = []
-    for provider in PROVIDERS:
-        fixed = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(provider)))
-        for element in fixed.build_provider_fields():
-            if element.key == CREDENTIAL_REFERENCE_KEY:
-                continue
-            # Required on its own.
-            mandatory = element.mandatory or bool(element.mandatoryConditionFields)
-            expected.append(
-                (provider, element.key, element.label, element.type, mandatory)
-            )
-    return expected
-
-
 def test_route_table_metadata() -> None:
     """Assert the universal route table entry and stable identity."""
     contract = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id("universal")))
@@ -111,49 +96,47 @@ def test_route_table_metadata() -> None:
     assert contract.check_filters == ()
 
 
-def test_serialized_form_has_21_fields_in_exact_order() -> None:
-    """Assert exactly the 21 fields of the contract, in that exact order."""
-    content = _serialized()
-    fields = content["fields"]
-    expected_credential = _expected_credential_fields()
-    assert len(fields) == 21
+def test_serialized_form_has_six_fields_in_exact_order() -> None:
+    """Assert the provider select, the credential, and the scope selects only."""
+    fields = _serialized()["fields"]
     assert [f["key"] for f in fields] == [
         PROVIDER_KEY,
         CREDENTIAL_REFERENCE_KEY,
-        *(key for _provider, key, _label, _type, _mandatory in expected_credential),
         *SERVICE_KEYS.values(),
         COMPLIANCE_KEY,
     ]
-    assert [f["label"] for f in fields[2:17]] == [
-        label for _provider, _key, label, _type, _mandatory in expected_credential
-    ]
-    assert [f["type"] for f in fields[2:17]] == [
-        field_type
-        for _provider, _key, _label, field_type, _mandatory in expected_credential
-    ]
 
 
-def test_single_credential_reference_for_the_credential_manager() -> None:
-    """Assert one credential reference, shown for the credential providers."""
+def test_single_credential_reference_always_shown_and_required() -> None:
+    """Assert one credential reference, for every provider, without a condition."""
     fields = _serialized()["fields"]
     references = [f for f in fields if f["key"] == CREDENTIAL_REFERENCE_KEY]
     assert len(references) == 1
     reference = references[0]
     assert fields.index(reference) == 1
     assert reference["type"] == "credential-reference"
-    assert reference["mandatory"] is False
+    assert reference["mandatory"] is True
     assert reference["cardinality"] == "1"
     # The operator selects the provider through PROVIDER_KEY, so the universal
     # contract deliberately carries no CredentialType filter.
     assert reference["credential_reference_type"] is None
-    # Shown for a provider with a credential type, never required: without a
-    # credential, the legacy fields are validated instead.
-    assert reference["visibleConditionFields"] == [PROVIDER_KEY]
-    assert reference["visibleConditionValues"] == {
-        PROVIDER_KEY: _CREDENTIAL_MANAGER_PROVIDERS
-    }
+    assert reference["visibleConditionFields"] == []
+    assert reference["visibleConditionValues"] == []
     assert reference["mandatoryConditionFields"] == []
-    assert reference["mandatoryConditionValues"] == {}
+    assert reference["mandatoryConditionValues"] == []
+
+
+def test_fixed_contracts_expose_only_their_credential_reference() -> None:
+    """Assert each provider contract is its credential picker, Kubernetes included."""
+    for provider in PROVIDERS:
+        fixed = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(provider)))
+        (element,) = fixed.build_provider_fields()
+        assert element.key == CREDENTIAL_REFERENCE_KEY
+        assert element.mandatory is True
+        assert element.visibleConditionFields == []
+        expected = _FIXED_CREDENTIAL_TYPES[provider]
+        actual = element.credential_reference_type
+        assert (actual.value if actual is not None else None) == expected  # type: ignore[attr-defined]
 
 
 def test_form_has_no_credential_source_select() -> None:
@@ -185,39 +168,11 @@ def test_provider_select_shape_and_conditions_empty() -> None:
     assert select["mandatoryConditionValues"] == {}
 
 
-def test_credential_fields_carry_exact_condition_attributes() -> None:
-    """Assert visibility and conditional mandatory wiring per provider."""
-    fields = _serialized()["fields"][2:17]
-    expected_credential = _expected_credential_fields()
-    assert len(fields) == 15
-    mandatory_count = 0
-    for field, (
-        provider,
-        _key,
-        _label,
-        _type,
-        base_mandatory,
-    ) in zip(fields, expected_credential, strict=True):
-        assert field["mandatory"] is False
-        assert field["mandatoryGroups"] == []
-        assert field["visibleConditionValues"] == {PROVIDER_KEY: provider}
-        if base_mandatory:
-            mandatory_count += 1
-            assert field["mandatoryConditionFields"] == [PROVIDER_KEY]
-            assert field["mandatoryConditionValues"] == {PROVIDER_KEY: provider}
-        else:
-            # A credential reference replaces the fields a credential provides,
-            # so they are not marked required; checked when the inject is parsed.
-            assert field["mandatoryConditionFields"] == []
-    # The AWS account ID and the Kubernetes fields: no credential carries them.
-    assert mandatory_count == 3
-
-
 def test_scope_selects_are_conditioned_single_with_explicit_none_defaults() -> None:
     """Assert provider services and global compliance use an explicit none choice."""
     fields = _serialized()["fields"]
-    services = fields[17:20]
-    compliance = fields[20]
+    services = fields[2:5]
+    compliance = fields[5]
     assert [service["key"] for service in services] == list(SERVICE_KEYS.values())
     assert compliance["key"] == COMPLIANCE_KEY
     for select in (*services, compliance):

@@ -276,11 +276,7 @@ class FailureClassifier:
             return self._account_mismatch_failure(stage, error)
         if isinstance(error, CredentialScopeMissingError):
             return self._scope_missing_failure(stage, error)
-        # The form values a resolved credential does not override are only
-        # checked once it is resolved.
-        if stage in {"input_validation", "credential_resolution"} and isinstance(
-            error, ContractInputError
-        ):
+        if stage == "input_validation" and isinstance(error, ContractInputError):
             issues, omitted, truncated = self._safe_input_issues(error)
             return _InputValidationFailure(
                 stage=stage,
@@ -551,11 +547,6 @@ class FailureClassifier:
             return _GENERIC_INPUT_GUIDANCE
         if error_type == _ISSUE_TYPE_SENTINEL:
             return _GENERIC_INPUT_GUIDANCE
-        if (
-            tuple(location[-2:]) == ("aws", "aws_account_id")
-            and error_type == "string_pattern_mismatch"
-        ):
-            return "AWS account ID must contain exactly 12 ASCII digits."
         if not location:
             return _GENERIC_INPUT_GUIDANCE
         label = _ISSUE_FIELD_LABELS.get(location[-1])

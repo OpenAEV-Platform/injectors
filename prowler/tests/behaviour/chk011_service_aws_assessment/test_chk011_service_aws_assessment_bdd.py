@@ -10,6 +10,8 @@ from typing import Any, cast
 import pytest
 from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -20,6 +22,7 @@ from prowler._core.cli_engine import (
 from prowler._core.prowler_client import (
     OUTPUT_ARTIFACT_FILENAME,
     ProwlerClientFactory,
+    TemporaryCredentialLeaseFactory,
 )
 from prowler.contracts import (
     CREDENTIAL_REFERENCE_KEY,
@@ -32,9 +35,16 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from prowler.models.provider_inputs import AzureProviderInput
 
-from .conftest import RecordingLogger
+from .conftest import (
+    ACCESS_KEY_CANARY,
+    ATTACHMENTS,
+    AWS_PAYLOAD,
+    ENDPOINT_URL,
+    SECRET_KEY_CANARY,
+    SESSION_TOKEN_CANARY,
+    RecordingLogger,
+)
 
 _ROUTES = (("aws/iam", "iam"), ("aws/s3", "s3"), ("aws/ec2", "ec2"))
 _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
@@ -45,6 +55,7 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 
 
 def _specification() -> ExecutionSpecification:
@@ -81,6 +92,14 @@ def _contract(route: str) -> Any:
     return DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route)))
 
 
+def _resolved_aws(contract: Any, form: dict[str, object], **overrides: str) -> Any:
+    """Parse the AWS form, then attach its resolved access-key credential."""
+    value = {**AWS_PAYLOAD["value"], **overrides}
+    secret = parse_resolved_secret({**AWS_PAYLOAD, "value": value})
+    provider = contract.parse_input(form, credential_attachment=ATTACHMENT)
+    return provider.with_resolved_secret(secret)
+
+
 @pytest.mark.parametrize(("route", "service"), _ROUTES)
 def test_route_selects_exact_service_once(
     route: str, service: str, aws_form: dict[str, object]
@@ -90,7 +109,10 @@ def test_route_selects_exact_service_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    contract.execute(ProwlerConfig(), contract.parse_input(aws_form))
+    contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(aws_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2:] == ((), service)
@@ -140,12 +162,6 @@ def test_registry_has_32_canonical_contracts_with_exact_provider_fields() -> Non
         assert service.upper() in content["label"]["en"]
         assert tuple(field["key"] for field in content["fields"]) == (
             CREDENTIAL_REFERENCE_KEY,
-            "aws_access_key_id",
-            "aws_secret_access_key",
-            "aws_account_id",
-            "aws_region",
-            "aws_endpoint_url",
-            "aws_session_token",
         )
         assert all(route in output["labels"] for output in content["outputs"])
 
@@ -166,7 +182,10 @@ def test_unsupported_contract_selector_is_rejected_pre_client(
     contract = InvalidServiceContract(factory)
 
     with pytest.raises(ValueError, match="unsupported AWS service selector"):
-        contract.execute(ProwlerConfig(), contract.parse_input(aws_form))
+        contract.execute(
+            ProwlerConfig(),
+            contract.parse_input(aws_form, credential_attachment=ATTACHMENT),
+        )
 
     assert factory.calls == []
 
@@ -191,7 +210,7 @@ def test_mapping_order_shared_outputs_and_safe_trace(
     )
     contract = _contract("aws/iam")
     contract._client_factory = factory
-    provider = contract.parse_input(aws_form)
+    provider = _resolved_aws(contract, aws_form)
 
     outcome = contract.execute(ProwlerConfig(), provider)
     payload = contract.output_payload(outcome.findings)
@@ -218,11 +237,11 @@ def test_mapping_order_shared_outputs_and_safe_trace(
         "[PROWLER] Raw OCSF evidence (bounded preview)"
     )
     credential_canaries = (
-        aws_form["aws_access_key_id"],
-        aws_form["aws_secret_access_key"],
-        aws_form["aws_session_token"],
+        ACCESS_KEY_CANARY,
+        SECRET_KEY_CANARY,
+        SESSION_TOKEN_CANARY,
     )
-    assert all(str(marker) not in trace for marker in credential_canaries)
+    assert all(marker not in trace for marker in credential_canaries)
 
 
 @dataclass
@@ -268,19 +287,16 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _NoLeaseFactory:
-    calls: int = 0
-
-    def create(self, secret: Any, *, suffix: str) -> Any:
-        del secret, suffix
-        self.calls += 1
-        raise AssertionError("AWS must not create credential files")
-
-
 class _InjectApi:
     def __init__(self) -> None:
         self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        del inject_id, authorisation_code
+        assert reference == ATTACHMENT.reference
+        return AWS_PAYLOAD
 
     def execution_reception(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("reception", inject_id, data))
@@ -312,7 +328,8 @@ def _message(route: str, service: str, content: dict[str, object]) -> dict[str, 
             "inject_id": f"inject-{service}",
             "injector_contract_id": str(stable_contract_id(route)),
             "inject_content": content,
-        }
+        },
+        "attachments": ATTACHMENTS,
     }
 
 
@@ -322,6 +339,7 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     service: str,
     aws_form: dict[str, object],
     ocsf_record_factory: Any,
+    tmp_path: Path,
 ) -> None:
     """The full runtime uses one fake execution and emits exact non-shell argv."""
     from prowler.injector import ProwlerInjector
@@ -329,7 +347,7 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     finding_name = f"CALLBACK-FINDING-CANARY-{service}"
     engine = _Engine(json.dumps([ocsf_record_factory(finding_name)]).encode())
     engine_factory = _EngineFactory(engine)
-    leases = _NoLeaseFactory()
+    leases = TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     contract = _contract(route)
     contract._client_factory = ProwlerClientFactory(engine_factory, leases)
     helper = _Helper()
@@ -357,13 +375,16 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
         "-M",
         "json-ocsf",
     )
-    assert tuple(engine.requests[0].environment) == (
-        ("AWS_ACCESS_KEY_ID", SecretStr("CANARY-ACCESS-KEY")),
-        ("AWS_SECRET_ACCESS_KEY", SecretStr("CANARY-SECRET-KEY")),
-        ("AWS_SESSION_TOKEN", SecretStr("CANARY-SESSION-TOKEN")),
-        ("AWS_ENDPOINT_URL", "https://aws.internal.example:8443"),
-    )
-    assert str(aws_form["aws_endpoint_url"]) not in engine.requests[0].arguments
+    assert dict(engine.requests[0].environment) == {
+        "AWS_ACCESS_KEY_ID": SecretStr(ACCESS_KEY_CANARY),
+        "AWS_SECRET_ACCESS_KEY": SecretStr(SECRET_KEY_CANARY),
+        "AWS_SESSION_TOKEN": SecretStr(SESSION_TOKEN_CANARY),
+        "AWS_REGION": SecretStr("eu-west-1"),
+        "AWS_DEFAULT_REGION": SecretStr("eu-west-1"),
+        "AWS_ENDPOINT_URL": SecretStr(ENDPOINT_URL),
+        "AWS_ENDPOINT_URL_STS": SecretStr(ENDPOINT_URL),
+    }
+    assert ENDPOINT_URL not in engine.requests[0].arguments
     assert "AWS_ENDPOINT_URL" not in engine.requests[0].arguments
     assert "-c" not in engine.requests[0].arguments
     assert tuple(event[0] for event in helper.api.inject.events) == (
@@ -373,10 +394,10 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     callback = helper.api.inject.events[1][2]
     assert callback["execution_status"] == "SUCCESS"
     callback_sensitive_canaries = (
-        aws_form["aws_access_key_id"],
-        aws_form["aws_secret_access_key"],
-        aws_form["aws_session_token"],
-        aws_form["aws_endpoint_url"],
+        ACCESS_KEY_CANARY,
+        SECRET_KEY_CANARY,
+        SESSION_TOKEN_CANARY,
+        ENDPOINT_URL,
         "ARGV-CANARY",
         "ENV-NAME-CANARY",
         "ENV-VALUE-CANARY",
@@ -389,7 +410,7 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     assert all(
         str(marker) not in serialized_callback for marker in callback_sensitive_canaries
     )
-    assert leases.calls == 0
+    assert list(tmp_path.iterdir()) == []
 
     logs = helper.injector_logger.events
     assert tuple((event.level, event.message) for event in logs) == (
@@ -397,6 +418,7 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -406,6 +428,7 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -427,32 +450,35 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == route
         assert event.metadata["provider"] == "aws"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    for event in logs[4:]:
         assert event.metadata is not None
         assert event.metadata["aws_account_id"] == "123456789012"
         assert event.metadata["aws_region"] == "eu-west-1"
-        assert event.metadata["aws_session_token_present"] is True
         assert event.metadata["aws_endpoint_override_present"] is True
         assert event.metadata["aws_endpoint_origin"] == (
             "https://aws.internal.example:8443"
         )
-    success_metadata = logs[5].metadata
+        assert event.metadata["credential_secret_type"] == "AWS_ACCESS_KEY"
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 1
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 1
     assert success_metadata["raw_output_bytes"] == len(engine.payload)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
     assert "status" not in callback_metadata
     assert "attempted_status" not in callback_metadata
     log_canaries = (
-        aws_form["aws_access_key_id"],
-        aws_form["aws_secret_access_key"],
-        aws_form["aws_session_token"],
+        ACCESS_KEY_CANARY,
+        SECRET_KEY_CANARY,
+        SESSION_TOKEN_CANARY,
         "ARGV-CANARY",
         "ENV-NAME-CANARY",
         "ENV-VALUE-CANARY",
@@ -471,7 +497,6 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
             service,
             {
                 **aws_form,
-                "aws_account_id": "INVALID-ACCOUNT-CANARY",
                 "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
             },
         )
@@ -485,7 +510,6 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     assert invalid_callback["execution_status"] == "ERROR"
     invalid_callback_canaries = (
         *callback_sensitive_canaries,
-        "INVALID-ACCOUNT-CANARY",
         "EXCEPTION-FIELD-CANARY",
         "EXCEPTION-VALUE-CANARY",
     )
@@ -537,10 +561,6 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     )
     assert failure_metadata["issues"] == [
         {
-            "location": ["aws", "aws_account_id"],
-            "type": "string_pattern_mismatch",
-        },
-        {
             "location": ["aws", "unrecognized_field"],
             "type": "extra_forbidden",
         },
@@ -554,23 +574,21 @@ def test_runtime_one_call_exact_service_argv_and_canaries(
     assert "status" not in invalid_callback_metadata
     assert "attempted_status" not in invalid_callback_metadata
     assert all(str(marker) not in repr(invalid_logs) for marker in log_canaries)
-    assert "INVALID-ACCOUNT-CANARY" not in repr(invalid_logs)
+    assert "EXCEPTION-VALUE-CANARY" not in repr(invalid_logs)
 
 
 def test_service_aws_endpoint_url_remains_optional(
-    aws_form: dict[str, object], ocsf_record_factory: Any
+    aws_form: dict[str, object], ocsf_record_factory: Any, tmp_path: Path
 ) -> None:
-    """Omitting the optional endpoint leaves both environment and argv unchanged."""
+    """A credential without an endpoint leaves both environment and argv unchanged."""
     engine = _Engine(json.dumps([ocsf_record_factory("iam")]).encode())
     contract = _contract("aws/iam")
     contract._client_factory = ProwlerClientFactory(
-        _EngineFactory(engine), _NoLeaseFactory()
+        _EngineFactory(engine), TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     )
-    form_without_endpoint = {
-        key: value for key, value in aws_form.items() if key != "aws_endpoint_url"
-    }
+    provider = _resolved_aws(contract, aws_form, aws_endpoint_url="")
 
-    contract.execute(ProwlerConfig(), contract.parse_input(form_without_endpoint))
+    contract.execute(ProwlerConfig(), provider)
 
     assert "AWS_ENDPOINT_URL" not in dict(engine.requests[0].environment)
     assert "AWS_ENDPOINT_URL" not in engine.requests[0].arguments
@@ -582,12 +600,14 @@ def test_service_aws_endpoint_url_remains_optional(
 
 
 def test_existing_check_filter_argv_is_unchanged(
-    aws_form: dict[str, object], ocsf_record_factory: Any
+    aws_form: dict[str, object], ocsf_record_factory: Any, tmp_path: Path
 ) -> None:
     """The selector seam does not repurpose or remove CHK.004 check filtering."""
     engine = _Engine(json.dumps([ocsf_record_factory("existing")]).encode())
-    factory = ProwlerClientFactory(_EngineFactory(engine), _NoLeaseFactory())
-    provider = _contract("aws").parse_input(aws_form)
+    factory = ProwlerClientFactory(
+        _EngineFactory(engine), TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
+    )
+    provider = _resolved_aws(_contract("aws"), aws_form)
 
     factory.run(
         ProwlerConfig(executable_path="/fake/prowler"),
@@ -606,15 +626,10 @@ def test_existing_check_filter_argv_is_unchanged(
 def test_aws_service_selector_rejects_azure_before_engine() -> None:
     """Provider/selector combinations are validated before any CLI call."""
     engine = _Engine(b"[]")
-    factory = ProwlerClientFactory(_EngineFactory(engine), _NoLeaseFactory())
-    provider = AzureProviderInput(
-        provider="azure",
-        azure_client_id="client",
-        azure_client_secret="secret",
-        azure_tenant_id="tenant",
-        azure_subscription_id="subscription",
-        azure_provider="AzureCloud",
+    factory = ProwlerClientFactory(
+        _EngineFactory(engine), TemporaryCredentialLeaseFactory()
     )
+    provider = parsed_input("azure")
 
     with pytest.raises(ValueError, match="AWS service selector"):
         factory.run(ProwlerConfig(), provider, service_selector="s3")

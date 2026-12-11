@@ -12,10 +12,10 @@ from prowler._core.prowler_client import ComplianceSelector, ServiceSelector
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.findings import OcsfPreviewRecord, OpenAevFinding
 from prowler.models.provider_inputs import (
-    AWS_PROVIDER_INPUTS,
-    AZURE_PROVIDER_INPUTS,
-    GCP_PROVIDER_INPUTS,
-    KUBERNETES_PROVIDER_INPUTS,
+    AwsProviderInput,
+    AzureProviderInput,
+    GcpProviderInput,
+    KubernetesProviderInput,
     ProviderInput,
     ProviderInputError,
     validate_provider_input,
@@ -27,13 +27,7 @@ from .base import (
     ClientFactoryPort,
     ContractExecutionOutcome,
 )
-from .provider_fields import (
-    _PROVIDER_FIELDS,
-    CREDENTIAL_MANAGER_PROVIDERS,
-    PROVIDER_LABELS,
-    ProviderName,
-    build_provider_field,
-)
+from .provider_fields import PROVIDER_LABELS, ProviderName
 from .registry import stable_contract_id
 from .selectable import SERVICE_SELECT_VALUES, STATIC_SELECT_LABELS
 from .selection import (
@@ -128,11 +122,6 @@ COMPLIANCE_SCOPE_CHOICES: Mapping[str, str] = {
     for option in COMPLIANCE_SCOPE_OPTIONS
 }
 
-_CREDENTIAL_FIELD_KEYS: Mapping[ProviderName, tuple[str, ...]] = {
-    provider: tuple(spec.key for spec in specs)
-    for provider, specs in _PROVIDER_FIELDS.items()
-}
-
 
 class UniversalProwlerContract(SelectionScopedContract):
     """Pick one provider and optionally one service or one compliance route.
@@ -159,31 +148,21 @@ class UniversalProwlerContract(SelectionScopedContract):
         super().__init__(client_factory)
 
     def build_provider_fields(self) -> list[ContractElement]:
-        """Declare the provider select, conditional credentials, and scope selects.
+        """Declare the provider select, the credential, and the scope selects.
 
         pyoaev pins one immutable key on every credential-reference element, so
-        the four provider field sets cannot each contribute one without
-        colliding. This form therefore exposes exactly one credential
-        reference, built from the ``all`` meta-token so the platform applies no
-        provider-specific credential filter.
-
-        The picker is shown for the providers with a platform credential type,
-        next to their legacy credential fields, and is not required: an inject
-        without a credential is validated against the legacy fields.
+        the four providers cannot each contribute one without colliding. This
+        form therefore exposes exactly one credential reference, built from the
+        ``all`` meta-token so the platform applies no provider-specific
+        credential filter: it is always shown and required.
         """
         reference = build_single_referenced_credential_element(self.provider)
-        reference.visibleConditionFields = [PROVIDER_KEY]
-        reference.visibleConditionValues = {
-            PROVIDER_KEY: list(CREDENTIAL_MANAGER_PROVIDERS)
-        }
-        reference.mandatoryConditionFields = []
-        reference.mandatoryConditionValues = {}
+        # Set explicitly: the default of this field depends on the pyoaev release.
+        reference.mandatory = True
         fields: list[ContractElement] = [
             self._build_provider_select(),
             reference,
         ]
-        for provider_name in _CREDENTIAL_FIELD_KEYS:
-            fields.extend(self._build_credential_group(provider_name))
         for service_provider, service_key in SERVICE_KEYS.items():
             fields.append(
                 self._build_service_scope_select(service_provider, service_key)
@@ -206,25 +185,6 @@ class UniversalProwlerContract(SelectionScopedContract):
             mandatoryConditionFields=[],
             mandatoryConditionValues={},
         )
-
-    @staticmethod
-    def _build_credential_group(provider_name: ProviderName) -> list[ContractElement]:
-        """Build one provider's fields, shown for that provider.
-
-        The fields a credential provides are not marked required: a credential
-        reference replaces them, so a missing one is reported when the inject
-        is parsed without a reference. The other fields stay required for
-        their provider.
-        """
-        provider_condition: dict[str, str | list[str]] = {PROVIDER_KEY: provider_name}
-        return [
-            build_provider_field(
-                specification,
-                mandatory=specification.mandatory and not specification.from_credential,
-                condition=provider_condition,
-            )
-            for specification in _PROVIDER_FIELDS[provider_name]
-        ]
 
     @staticmethod
     def _build_service_scope_select(
@@ -271,14 +231,12 @@ class UniversalProwlerContract(SelectionScopedContract):
         self,
         raw_input: Mapping[str, object],
         *,
-        credential_attachment: CredentialAttachment | None = None,
+        credential_attachment: CredentialAttachment | None,
     ) -> ProviderInput:
         """Validate the closed selects before the strict provider model.
 
-        The attached credential picks the path. With one, only the selected
-        provider's reference model is validated: its credential fields are
-        ignored, like every other provider's. Without one, the strict legacy
-        model is validated.
+        Only the selected provider's model is validated, with the attached
+        credential. An inject without one is rejected.
         """
         # Clear this thread's selection before any rejection path can run,
         # so no early return can expose a selection from an earlier parse.
@@ -334,25 +292,12 @@ class UniversalProwlerContract(SelectionScopedContract):
     def _build_provider_candidate(
         raw_input: Mapping[str, object], selected_provider: str
     ) -> dict[str, object]:
-        """Remove selection fields and normalize values for strict provider parsing."""
-        foreign_keys = {
-            key
-            for provider_name, keys in _CREDENTIAL_FIELD_KEYS.items()
-            if provider_name != selected_provider
-            for key in keys
-        }
+        """Remove selection fields for strict provider parsing."""
         candidate = {
             key: value
             for key, value in raw_input.items()
-            if key not in _SELECT_KEYS
-            and key not in foreign_keys
-            and key != CREDENTIAL_REFERENCE_KEY
+            if key not in _SELECT_KEYS and key != CREDENTIAL_REFERENCE_KEY
         }
-        if selected_provider == "aws":
-            for field in ("aws_session_token", "aws_endpoint_url"):
-                value = candidate.get(field)
-                if type(value) is str and value == "":
-                    candidate[field] = None
         candidate["provider"] = selected_provider
         return candidate
 
@@ -424,12 +369,12 @@ class UniversalProwlerContract(SelectionScopedContract):
     def _provider_model_matches(provider_name: str, provider: ProviderInput) -> bool:
         """Return True only when the model class matches the held provider name."""
         if provider_name == "aws":
-            return type(provider) in AWS_PROVIDER_INPUTS
+            return type(provider) is AwsProviderInput
         if provider_name == "azure":
-            return type(provider) in AZURE_PROVIDER_INPUTS
+            return type(provider) is AzureProviderInput
         if provider_name == "gcp":
-            return type(provider) in GCP_PROVIDER_INPUTS
-        return type(provider) in KUBERNETES_PROVIDER_INPUTS
+            return type(provider) is GcpProviderInput
+        return type(provider) is KubernetesProviderInput
 
     def _provider_findings(
         self, findings: Sequence[OpenAevFinding]

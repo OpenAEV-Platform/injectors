@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tests.support import ATTACHMENT
 
 
 @dataclass(frozen=True)
@@ -58,16 +59,31 @@ class RecordingLogger:
         self.events.append(RecordedLog("warning", message))
 
 
+TENANT_CANARY = "TENANT-CANARY"
+CLIENT_ID_CANARY = "CLIENT-ID-CANARY"
+CLIENT_SECRET_CANARY = "CLIENT-SECRET-CANARY"
+SUBSCRIPTION_ID = "SUBSCRIPTION-CANARY"
+AZURE_ENVIRONMENT = "AzureChinaCloud"
+AZURE_PAYLOAD: dict[str, Any] = {
+    "type": "AZURE_SERVICE_PRINCIPAL",
+    "value": {
+        "azure_environment": AZURE_ENVIRONMENT,
+        "azure_client_id": CLIENT_ID_CANARY,
+        "azure_client_secret": CLIENT_SECRET_CANARY,
+        "azure_tenant_id": TENANT_CANARY,
+        "azure_subscription_id": SUBSCRIPTION_ID,
+    },
+}
+ATTACHMENTS = {
+    "credential_references": [ATTACHMENT.reference],
+    "authorisation_code": ATTACHMENT.authorisation_code,
+}
+
+
 @pytest.fixture
 def azure_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only Azure form input."""
-    return {
-        "azure_tenant_id": "TENANT-CANARY",
-        "azure_client_id": "CLIENT-ID-CANARY",
-        "azure_client_secret": "CLIENT-SECRET-CANARY\nFORM-CANARY",
-        "azure_subscription_id": "SUBSCRIPTION-CANARY",
-        "azure_provider": "AzureChinaCloud",
-    }
+    """Return the Azure form input: the credential picker is its only field."""
+    return {}
 
 
 @pytest.fixture

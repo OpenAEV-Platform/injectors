@@ -46,10 +46,10 @@ from prowler.contracts import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import (
-    AwsReferenceProviderInput,
-    AzureReferenceProviderInput,
-    CredentialReferenceProviderInput,
-    GcpReferenceProviderInput,
+    AwsProviderInput,
+    AzureProviderInput,
+    GcpProviderInput,
+    KubernetesProviderInput,
 )
 
 REFERENCE = "3f1c1e5e-0000-4000-8000-000000000001"
@@ -140,17 +140,18 @@ AMBIENT_IDENTITY_PAYLOADS: dict[str, dict[str, Any]] = {
     },
 }
 
-# The fields shown with the credential manager: region, subscription, and
-# project come from the credential only.
-AWS_INPUT = {"aws_account_id": "123456789012"}
+# The form holds no provider field: account, region, subscription, project, and
+# endpoint all come from the credential.
+AWS_INPUT: dict[str, str] = {}
 AZURE_INPUT: dict[str, str] = {}
 GCP_INPUT: dict[str, str] = {}
 
 
 PROVIDER_NAMES: dict[type[Any], str] = {
-    AwsReferenceProviderInput: "aws",
-    AzureReferenceProviderInput: "azure",
-    GcpReferenceProviderInput: "gcp",
+    AwsProviderInput: "aws",
+    AzureProviderInput: "azure",
+    GcpProviderInput: "gcp",
+    KubernetesProviderInput: "kubernetes",
 }
 
 
@@ -204,12 +205,8 @@ def _environment(invocation: Any) -> dict[str, str]:
     """Reveal the invocation environment, asserting every value is wrapped."""
     revealed: dict[str, str] = {}
     for name, value in invocation.environment:
-        if isinstance(value, SecretStr):
-            revealed[name] = value.get_secret_value()
-            continue
-        # The endpoint of the form is the only value that is not a secret.
-        assert name == "AWS_ENDPOINT_URL", name
-        revealed[name] = value
+        assert isinstance(value, SecretStr), name
+        revealed[name] = value.get_secret_value()
     return revealed
 
 
@@ -229,7 +226,7 @@ def _isolated_host_identity(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_aws_access_key_uses_the_secret_region(tmp_path: Path) -> None:
-    provider = _reference_input(AwsReferenceProviderInput, AWS_INPUT, "AWS_ACCESS_KEY")
+    provider = _reference_input(AwsProviderInput, AWS_INPUT, "AWS_ACCESS_KEY")
 
     invocation = _adapter(tmp_path).adapt(provider)
 
@@ -241,20 +238,8 @@ def test_aws_access_key_uses_the_secret_region(tmp_path: Path) -> None:
     assert _leftovers(tmp_path) == []
 
 
-def test_aws_reference_keeps_the_form_endpoint_override(tmp_path: Path) -> None:
-    provider = _reference_input(
-        AwsReferenceProviderInput,
-        {**AWS_INPUT, "aws_endpoint_url": "https://aws.example.test"},
-        "AWS_ACCESS_KEY",
-    )
-
-    invocation = _adapter(tmp_path).adapt(provider)
-
-    assert _environment(invocation)["AWS_ENDPOINT_URL"] == "https://aws.example.test"
-
-
 def test_aws_assume_role_selects_a_private_profile(tmp_path: Path) -> None:
-    provider = _reference_input(AwsReferenceProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE")
+    provider = _reference_input(AwsProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE")
 
     invocation = _adapter(tmp_path).adapt(provider)
 
@@ -282,7 +267,7 @@ def test_aws_assume_role_with_a_static_source_ignores_the_host_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "HOST-KEY-CANARY")
-    provider = _reference_input(AwsReferenceProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE")
+    provider = _reference_input(AwsProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE")
 
     invocation = _adapter(tmp_path).adapt(provider)
 
@@ -297,7 +282,7 @@ def test_aws_instance_default_hands_the_host_identity_over(
     monkeypatch.setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://imds.example.test")
     monkeypatch.setenv("UNRELATED_HOST_VARIABLE", "UNRELATED-CANARY")
     provider = _reference_input(
-        AwsReferenceProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE_INSTANCE_DEFAULT"
+        AwsProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE_INSTANCE_DEFAULT"
     )
 
     invocation = _adapter(tmp_path).adapt(provider)
@@ -317,7 +302,7 @@ def test_aws_instance_default_without_host_variables_adds_nothing(
     tmp_path: Path,
 ) -> None:
     provider = _reference_input(
-        AwsReferenceProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE_INSTANCE_DEFAULT"
+        AwsProviderInput, AWS_INPUT, "AWS_ASSUME_ROLE_INSTANCE_DEFAULT"
     )
 
     invocation = _adapter(tmp_path).adapt(provider)
@@ -338,7 +323,7 @@ def test_azure_managed_identity_hands_the_platform_variables_over(
     monkeypatch.setenv("AZURE_FEDERATED_TOKEN_FILE", "/var/run/token")
     monkeypatch.setenv("UNRELATED_HOST_VARIABLE", "UNRELATED-CANARY")
     provider = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY_SYSTEM"
+        AzureProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY_SYSTEM"
     )
 
     invocation = _adapter(tmp_path).adapt(provider)
@@ -355,10 +340,10 @@ def test_azure_managed_identity_never_takes_the_client_id_from_the_host(
 ) -> None:
     monkeypatch.setenv("AZURE_CLIENT_ID", "host-client-id")
     system_assigned = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY_SYSTEM"
+        AzureProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY_SYSTEM"
     )
     user_assigned = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY"
+        AzureProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY"
     )
 
     system_environment = _environment(_adapter(tmp_path).adapt(system_assigned))
@@ -373,7 +358,7 @@ def test_azure_service_principal_ignores_the_platform_variables(
 ) -> None:
     monkeypatch.setenv("IDENTITY_ENDPOINT", "http://127.0.0.1:42356/msi/token")
     provider = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_SERVICE_PRINCIPAL"
+        AzureProviderInput, AZURE_INPUT, "AZURE_SERVICE_PRINCIPAL"
     )
 
     invocation = _adapter(tmp_path).adapt(provider)
@@ -405,7 +390,7 @@ def test_azure_flags_follow_the_secret_type(
     subscription: str,
     region: str,
 ) -> None:
-    provider = _reference_input(AzureReferenceProviderInput, AZURE_INPUT, secret_type)
+    provider = _reference_input(AzureProviderInput, AZURE_INPUT, secret_type)
 
     invocation = _adapter(tmp_path).adapt(provider)
 
@@ -434,7 +419,7 @@ def test_azure_flags_follow_the_secret_type(
 def test_gcp_uses_the_materialized_credentials_file(
     tmp_path: Path, secret_type: str, project: str
 ) -> None:
-    provider = _reference_input(GcpReferenceProviderInput, GCP_INPUT, secret_type)
+    provider = _reference_input(GcpProviderInput, GCP_INPUT, secret_type)
 
     invocation = _adapter(tmp_path).adapt(provider)
 
@@ -466,7 +451,7 @@ def test_aws_credential_endpoint_reaches_the_api_and_sts_calls(
     tmp_path: Path, secret_type: str
 ) -> None:
     provider = _sovereign_input(
-        AwsReferenceProviderInput,
+        AwsProviderInput,
         AWS_INPUT,
         secret_type,
         aws_endpoint_url="http://mock.example.test:4566",
@@ -481,10 +466,12 @@ def test_aws_credential_endpoint_reaches_the_api_and_sts_calls(
         lease.cleanup()
 
 
-def test_aws_credential_endpoint_wins_over_the_form_endpoint(tmp_path: Path) -> None:
+def test_aws_credential_endpoint_is_set_once_and_logged_by_origin(
+    tmp_path: Path,
+) -> None:
     provider = _sovereign_input(
-        AwsReferenceProviderInput,
-        {**AWS_INPUT, "aws_endpoint_url": "https://form.example.test"},
+        AwsProviderInput,
+        AWS_INPUT,
         "AWS_ACCESS_KEY",
         aws_endpoint_url="http://credential.example.test",
     )
@@ -501,22 +488,8 @@ def test_aws_credential_endpoint_wins_over_the_form_endpoint(tmp_path: Path) -> 
     assert metadata["aws_endpoint_origin"] == "http://credential.example.test"
 
 
-def test_aws_form_endpoint_does_not_set_the_sts_endpoint(tmp_path: Path) -> None:
-    provider = _reference_input(
-        AwsReferenceProviderInput,
-        {**AWS_INPUT, "aws_endpoint_url": "https://form.example.test"},
-        "AWS_ACCESS_KEY",
-    )
-
-    environment = _environment(_adapter(tmp_path).adapt(provider))
-
-    assert environment["AWS_ENDPOINT_URL"] == "https://form.example.test"
-    assert "AWS_ENDPOINT_URL_STS" not in environment
-    assert provider.effective_aws_endpoint_url == "https://form.example.test"
-
-
 def test_aws_credential_without_endpoint_sets_no_endpoint(tmp_path: Path) -> None:
-    provider = _reference_input(AwsReferenceProviderInput, AWS_INPUT, "AWS_ACCESS_KEY")
+    provider = _reference_input(AwsProviderInput, AWS_INPUT, "AWS_ACCESS_KEY")
 
     environment = _environment(_adapter(tmp_path).adapt(provider))
 
@@ -535,7 +508,7 @@ def test_azure_credential_authority_host_is_normalized(
     tmp_path: Path, secret_type: str, authority: str
 ) -> None:
     provider = _sovereign_input(
-        AzureReferenceProviderInput,
+        AzureProviderInput,
         AZURE_INPUT,
         secret_type,
         azure_authority_host_uri=authority,
@@ -559,7 +532,7 @@ def test_azure_credential_authority_host_is_also_the_arm_endpoint(
     tmp_path: Path, secret_type: str, authority: str
 ) -> None:
     provider = _sovereign_input(
-        AzureReferenceProviderInput,
+        AzureProviderInput,
         AZURE_INPUT,
         secret_type,
         azure_authority_host_uri=authority,
@@ -577,7 +550,7 @@ def test_azure_arm_endpoint_is_absent_without_a_credential_authority_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret_type: str
 ) -> None:
     monkeypatch.setenv("AZURE_ARM_ENDPOINT", "http://host.example.test")
-    provider = _reference_input(AzureReferenceProviderInput, AZURE_INPUT, secret_type)
+    provider = _reference_input(AzureProviderInput, AZURE_INPUT, secret_type)
 
     environment = _environment(_adapter(tmp_path).adapt(provider))
 
@@ -589,7 +562,7 @@ def test_azure_credential_authority_host_keeps_the_host_imds_endpoint(
 ) -> None:
     monkeypatch.setenv("AZURE_POD_IDENTITY_AUTHORITY_HOST", "http://host.example.test/")
     provider = _sovereign_input(
-        AzureReferenceProviderInput,
+        AzureProviderInput,
         AZURE_INPUT,
         "AZURE_MANAGED_IDENTITY",
         azure_authority_host_uri="https://mock.example.test/",
@@ -611,7 +584,7 @@ def test_azure_host_authority_variable_is_kept_without_a_credential_one(
 ) -> None:
     monkeypatch.setenv("AZURE_POD_IDENTITY_AUTHORITY_HOST", "http://host.example.test/")
     provider = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY"
+        AzureProviderInput, AZURE_INPUT, "AZURE_MANAGED_IDENTITY"
     )
 
     environment = _environment(_adapter(tmp_path).adapt(provider))
@@ -628,7 +601,7 @@ def test_azure_certificate_is_trusted_by_python_and_go_until_cleanup(
     tmp_path: Path, secret_type: str
 ) -> None:
     provider = _sovereign_input(
-        AzureReferenceProviderInput,
+        AzureProviderInput,
         AZURE_INPUT,
         secret_type,
         azure_requests_certificate=base64.b64encode(CA_CERTIFICATE).decode(),
@@ -651,7 +624,7 @@ def test_azure_credential_without_certificate_sets_no_trust_store(
     tmp_path: Path,
 ) -> None:
     provider = _reference_input(
-        AzureReferenceProviderInput, AZURE_INPUT, "AZURE_SERVICE_PRINCIPAL"
+        AzureProviderInput, AZURE_INPUT, "AZURE_SERVICE_PRINCIPAL"
     )
 
     environment = _environment(_adapter(tmp_path).adapt(provider))
@@ -663,7 +636,7 @@ def test_azure_credential_without_certificate_sets_no_trust_store(
 
 def test_gcp_oauth2_sovereign_values_reach_the_environment(tmp_path: Path) -> None:
     provider = _sovereign_input(
-        GcpReferenceProviderInput,
+        GcpProviderInput,
         GCP_INPUT,
         "GCP_OAUTH2",
         gcp_custom_token_uri="http://mock.example.test/token",
@@ -689,7 +662,7 @@ def test_gcp_service_account_resource_manager_uri_reaches_the_environment(
     tmp_path: Path,
 ) -> None:
     provider = _sovereign_input(
-        GcpReferenceProviderInput,
+        GcpProviderInput,
         GCP_INPUT,
         "GCP_SERVICE_ACCOUNT",
         gcp_custom_resource_manager_uri="http://mock.example.test/resource-manager",
@@ -710,7 +683,7 @@ def test_gcp_service_account_resource_manager_uri_reaches_the_environment(
     ("model", "form", "secret_type", "values"),
     (
         (
-            AwsReferenceProviderInput,
+            AwsProviderInput,
             AWS_INPUT,
             "AWS_ACCESS_KEY",
             {
@@ -719,7 +692,7 @@ def test_gcp_service_account_resource_manager_uri_reaches_the_environment(
             },
         ),
         (
-            AzureReferenceProviderInput,
+            AzureProviderInput,
             AZURE_INPUT,
             "AZURE_SERVICE_PRINCIPAL",
             {
@@ -728,7 +701,7 @@ def test_gcp_service_account_resource_manager_uri_reaches_the_environment(
             },
         ),
         (
-            GcpReferenceProviderInput,
+            GcpProviderInput,
             GCP_INPUT,
             "GCP_OAUTH2",
             {"gcp_custom_oauth_access_token": "OAUTH-ACCESS-TOKEN-CANARY"},
@@ -801,9 +774,9 @@ def test_invocation_rendering_never_contains_a_secret_value(
     tmp_path: Path, secret_type: str
 ) -> None:
     model, form = {
-        "AWS": (AwsReferenceProviderInput, AWS_INPUT),
-        "AZURE": (AzureReferenceProviderInput, AZURE_INPUT),
-        "GCP": (GcpReferenceProviderInput, GCP_INPUT),
+        "AWS": (AwsProviderInput, AWS_INPUT),
+        "AZURE": (AzureProviderInput, AZURE_INPUT),
+        "GCP": (GcpProviderInput, GCP_INPUT),
     }[secret_type.split("_")[0]]
     provider = _reference_input(model, form, secret_type)
 
@@ -824,9 +797,7 @@ def test_invocation_rendering_never_contains_a_secret_value(
 def test_unresolved_reference_is_rejected_before_materialization(
     tmp_path: Path,
 ) -> None:
-    provider = AwsReferenceProviderInput(
-        provider="aws", credential_attachment=ATTACHMENT, **AWS_INPUT
-    )
+    provider = AwsProviderInput(provider="aws", credential_attachment=ATTACHMENT)
 
     with pytest.raises(ValueError, match="must be resolved"):
         _adapter(tmp_path).adapt(provider)
@@ -834,9 +805,7 @@ def test_unresolved_reference_is_rejected_before_materialization(
 
 
 def test_mismatched_secret_is_incompatible_and_leaves_no_file(tmp_path: Path) -> None:
-    provider = _reference_input(
-        AwsReferenceProviderInput, AWS_INPUT, "GCP_SERVICE_ACCOUNT"
-    )
+    provider = _reference_input(AwsProviderInput, AWS_INPUT, "GCP_SERVICE_ACCOUNT")
 
     with pytest.raises(CredentialResolutionError) as raised:
         _adapter(tmp_path).adapt(provider)
@@ -892,9 +861,7 @@ def test_client_removes_materialized_files_on_success_and_failure(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     engine = _Engine(failure=failure)
-    provider = _reference_input(
-        GcpReferenceProviderInput, GCP_INPUT, "GCP_SERVICE_ACCOUNT"
-    )
+    provider = _reference_input(GcpProviderInput, GCP_INPUT, "GCP_SERVICE_ACCOUNT")
     config = ProwlerConfig(executable_path=str(tmp_path / "prowler"))
 
     if failure is None:
@@ -976,18 +943,6 @@ _ATTACHMENTS = {
     "credential_references": [REFERENCE],
     "authorisation_code": AUTHORISATION_CODE,
 }
-# Credential manager, with stale manual fields that must be ignored.
-_MANAGER_AWS = {
-    **AWS_INPUT,
-    "aws_access_key_id": "LEGACY-KEY-CANARY",
-    "aws_secret_access_key": "LEGACY-SECRET-CANARY",
-}
-_MANUAL_AWS = {
-    **AWS_INPUT,
-    "aws_region": "eu-west-1",
-    "aws_access_key_id": "LEGACY-KEY-CANARY",
-    "aws_secret_access_key": "LEGACY-SECRET-CANARY",
-}
 
 
 def test_injector_resolves_between_reception_and_callback() -> None:
@@ -996,7 +951,7 @@ def test_injector_resolves_between_reception_and_callback() -> None:
         "AWS_ACCESS_KEY"
     ]
 
-    callback = _process(helper, _MANAGER_AWS, attachments=_ATTACHMENTS)
+    callback = _process(helper, AWS_INPUT, attachments=_ATTACHMENTS)
 
     assert callback["execution_status"] == "SUCCESS"
     helper.api.inject.resolve_attachment_secret.assert_called_once_with(
@@ -1006,23 +961,21 @@ def test_injector_resolves_between_reception_and_callback() -> None:
     assert calls.index("execution_reception") < calls.index("resolve_attachment_secret")
     assert calls.index("resolve_attachment_secret") < calls.index("execution_callback")
     (executed,) = _RecordingContract.executed
-    assert isinstance(executed, AwsReferenceProviderInput)
+    assert isinstance(executed, AwsProviderInput)
     assert executed.resolved_secret == _resolved("AWS_ACCESS_KEY")
-    assert not hasattr(executed, "aws_access_key_id")
     logged = str(helper.injector_logger.mock_calls)
     assert "CANARY" not in logged
     assert "AWS_ACCESS_KEY" in logged
 
 
-def test_injector_without_reference_sends_no_resolution_request() -> None:
+def test_injector_without_reference_ends_in_error_without_resolution() -> None:
     helper = Mock()
 
-    callback = _process(helper, _MANUAL_AWS, attachments=None)
+    callback = _process(helper, AWS_INPUT, attachments=None)
 
-    assert callback["execution_status"] == "SUCCESS"
+    assert callback["execution_status"] == "ERROR"
     helper.api.inject.resolve_attachment_secret.assert_not_called()
-    (executed,) = _RecordingContract.executed
-    assert not isinstance(executed, CredentialReferenceProviderInput)
+    assert _RecordingContract.executed == []
 
 
 @pytest.mark.parametrize(
@@ -1060,16 +1013,71 @@ def test_injector_incompatible_secret_ends_in_error_without_execution() -> None:
     assert "CANARY" not in json.dumps(callback, default=str)
 
 
-def test_kubernetes_reference_is_incompatible_without_resolution() -> None:
+def test_kubernetes_secret_is_resolved_without_a_credential_type_check() -> None:
+    """No type maps to Kubernetes: any resolved secret reaches the execution."""
     helper = Mock()
+    helper.api.inject.resolve_attachment_secret.return_value = PAYLOADS[
+        "AZURE_SERVICE_PRINCIPAL"
+    ]
 
     callback = _process(
         helper,
-        {"kubernetes_context": "context", "kubernetes_kubeconfig": "KUBE-CANARY"},
+        {},
         attachments=_ATTACHMENTS,
         contract=_RecordingKubernetesContract,
     )
 
+    assert callback["execution_status"] == "SUCCESS"
+    helper.api.inject.resolve_attachment_secret.assert_called_once_with(
+        "inject-test", REFERENCE, AUTHORISATION_CODE
+    )
+    (executed,) = _RecordingContract.executed
+    assert isinstance(executed, KubernetesProviderInput)
+    assert executed.resolved_secret == _resolved("AZURE_SERVICE_PRINCIPAL")
+
+
+def test_kubernetes_resolution_failure_ends_in_error_without_execution() -> None:
+    helper = Mock()
+    helper.api.inject.resolve_attachment_secret.side_effect = CredentialResolutionError(
+        CredentialErrorCode.CREDENTIAL_NOT_FOUND, REFERENCE
+    )
+
+    callback = _process(
+        helper, {}, attachments=_ATTACHMENTS, contract=_RecordingKubernetesContract
+    )
+
     assert callback["execution_status"] == "ERROR"
-    helper.api.inject.resolve_attachment_secret.assert_not_called()
     assert _RecordingContract.executed == []
+
+
+@pytest.mark.parametrize("secret_type", tuple(PAYLOADS))
+def test_kubernetes_cloud_secret_is_incompatible_and_leaves_no_file(
+    tmp_path: Path, secret_type: str
+) -> None:
+    """No secret type carries a kubeconfig yet: the adapter rejects them all."""
+    provider = _reference_input(KubernetesProviderInput, {}, secret_type)
+
+    with pytest.raises(CredentialResolutionError) as raised:
+        _adapter(tmp_path).adapt(provider)
+    assert raised.value.code is CredentialErrorCode.CREDENTIAL_INCOMPATIBLE
+    assert _leftovers(tmp_path) == []
+
+
+def test_kubernetes_non_cloud_secret_is_rejected_and_leaves_no_file(
+    tmp_path: Path,
+) -> None:
+    secret = parse_resolved_secret(
+        {
+            "type": "USERNAME_PASSWORD",
+            "value": {"username": "user", "password": "PASSWORD-CANARY"},
+        },
+        reference=REFERENCE,
+    )
+    provider = KubernetesProviderInput(
+        provider="kubernetes", credential_attachment=ATTACHMENT
+    ).with_resolved_secret(secret)
+
+    with pytest.raises(CredentialResolutionError) as raised:
+        _adapter(tmp_path).adapt(provider)
+    assert "CANARY" not in str(raised.value)
+    assert _leftovers(tmp_path) == []

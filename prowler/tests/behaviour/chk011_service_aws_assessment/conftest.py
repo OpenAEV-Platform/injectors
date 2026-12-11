@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tests.support import ATTACHMENT
 
 
 @dataclass(frozen=True)
@@ -58,17 +59,31 @@ class RecordingLogger:
         self.events.append(RecordedLog("warning", message))
 
 
+ACCESS_KEY_CANARY = "CANARY-ACCESS-KEY"
+SECRET_KEY_CANARY = "CANARY-SECRET-KEY"
+SESSION_TOKEN_CANARY = "CANARY-SESSION-TOKEN"
+ENDPOINT_URL = "https://aws.internal.example:8443"
+AWS_PAYLOAD: dict[str, Any] = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": ACCESS_KEY_CANARY,
+        "aws_secret_access_key": SECRET_KEY_CANARY,
+        "aws_session_token": SESSION_TOKEN_CANARY,
+        "aws_default_region": "eu-west-1",
+        "aws_account_id": "123456789012",
+        "aws_endpoint_url": ENDPOINT_URL,
+    },
+}
+ATTACHMENTS = {
+    "credential_references": [ATTACHMENT.reference],
+    "authorisation_code": ATTACHMENT.authorisation_code,
+}
+
+
 @pytest.fixture
 def aws_form() -> dict[str, object]:
-    """Return valid placeholder-only AWS form input."""
-    return {
-        "aws_access_key_id": "CANARY-ACCESS-KEY",
-        "aws_secret_access_key": "CANARY-SECRET-KEY",
-        "aws_account_id": "123456789012",
-        "aws_region": "eu-west-1",
-        "aws_endpoint_url": "https://aws.internal.example:8443",
-        "aws_session_token": "CANARY-SESSION-TOKEN",
-    }
+    """Return the AWS form input: the credential picker is its only field."""
+    return {}
 
 
 @pytest.fixture

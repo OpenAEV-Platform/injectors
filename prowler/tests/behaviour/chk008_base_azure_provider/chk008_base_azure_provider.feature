@@ -7,15 +7,15 @@ Feature: CHK.008 Azure base provider
     When the default contracts are serialized
     Then exactly two contracts are registered in canonical order
     And the Azure UUIDv5 and external ID are stable
-    And it inherits the Azure fields and shared outputs
+    And its only field is the credential picker and it inherits the shared outputs
 
   Scenario: Invalid Azure input is rejected locally
-    Given a blank tenant, client, secret, subscription, or provider value
+    Given a form carrying a tenant, client, secret, subscription, or provider value, or no credential reference
     When the Azure contract parses the form
     Then it rejects the request without authenticating or dispatching Prowler
 
   Scenario: Valid Azure input requests the complete provider scope
-    Given complete Azure service-principal credentials and target details
+    Given a resolved Azure service-principal credential that provides the subscription and cloud environment
     When the Azure contract executes
     Then the client is invoked exactly once
     And the command contains the Azure authentication, subscription, provider, and OCSF arguments
@@ -36,7 +36,7 @@ Feature: CHK.008 Azure base provider
     And credentials and process internals are absent
 
   Scenario: OpenAEV runtime failure is safe
-    Given an invalid Azure injection containing secret canaries
+    Given an Azure injection without a credential reference and containing secret canaries
     When the injector receives the message
     Then no Prowler request is made
     And one ERROR callback contains no secret canary

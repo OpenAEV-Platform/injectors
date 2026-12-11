@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,8 +10,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -20,6 +22,7 @@ from prowler._core.cli_engine import (
 from prowler._core.prowler_client import (
     OUTPUT_ARTIFACT_FILENAME,
     ProwlerClientFactory,
+    TemporaryCredentialLeaseFactory,
 )
 from prowler.contracts import (
     CREDENTIAL_REFERENCE_KEY,
@@ -43,6 +46,26 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
+
+_SERVICE_ACCOUNT_JSON = (
+    '{"private_key":"SERVICE-ACCOUNT-JSON-CANARY","form":"FORM-CANARY"}'
+)
+_ATTACHMENTS = {
+    "credential_references": [REFERENCE],
+    "authorisation_code": AUTHORISATION_CODE,
+}
+# The credential carries the service account and the project the form no longer asks for.
+_GCP_PAYLOAD = {
+    "type": "GCP_SERVICE_ACCOUNT",
+    "value": {
+        "gcp_scope": "https://www.googleapis.com/auth/cloud-platform",
+        "gcp_project_id": "PROJECT-ID-CANARY",
+        "gcp_private_key_json": base64.b64encode(
+            _SERVICE_ACCOUNT_JSON.encode()
+        ).decode(),
+    },
+}
 
 
 def _contract() -> Any:
@@ -138,8 +161,6 @@ def test_default_registration_identity_fields_and_outputs() -> None:
     assert content["external_id"] == "prowler:gcp"
     assert tuple(field["key"] for field in content["fields"]) == (
         CREDENTIAL_REFERENCE_KEY,
-        "gcp_service_account_json",
-        "gcp_project_id",
     )
     assert tuple(output["field"] for output in content["outputs"]) == (
         "findings",
@@ -154,16 +175,32 @@ def test_default_registration_identity_fields_and_outputs() -> None:
         "gcp_project_id",
     ),
 )
-def test_structurally_blank_input_is_rejected_before_dispatch(
+def test_credential_fields_are_rejected_before_dispatch(
     gcp_form: dict[str, object], field_name: str
 ) -> None:
-    """Inherited GCP validation remains structural, local, and pre-dispatch."""
+    """The credential and the project it provides are never form values."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract()
     contract._client_factory = factory
 
     with pytest.raises(ValueError):
-        contract.parse_input({**gcp_form, field_name: " \t"})
+        contract.parse_input(
+            {**gcp_form, field_name: "value"}, credential_attachment=ATTACHMENT
+        )
+
+    assert factory.calls == []
+
+
+def test_input_without_a_credential_reference_is_rejected_before_dispatch(
+    gcp_form: dict[str, object],
+) -> None:
+    """A GCP inject needs a credential reference to run at all."""
+    factory = _ClientFactory(CommandResult(specification=_specification()))
+    contract = _contract()
+    contract._client_factory = factory
+
+    with pytest.raises(ValueError):
+        contract.parse_input(gcp_form, credential_attachment=None)
 
     assert factory.calls == []
 
@@ -183,7 +220,10 @@ def test_valid_request_invokes_client_once_without_narrowing(
     contract = _contract()
     contract._client_factory = factory
 
-    outcome = contract.execute(ProwlerConfig(), contract.parse_input(gcp_form))
+    outcome = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(gcp_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2] == ()
@@ -196,14 +236,15 @@ def test_valid_request_invokes_client_once_without_narrowing(
 @dataclass
 class _Engine:
     payload: bytes
-    lifecycle: list[str]
+    credential_contents: list[str] = field(default_factory=list)
     requests: list[ValidatedCommandRequest] = field(default_factory=list)
 
     def run(self, request: ValidatedCommandRequest) -> CommandResult:
-        assert self.lifecycle == ["create:.json"]
-        self.lifecycle.append("engine")
         self.requests.append(request)
         arguments = tuple(request.arguments)
+        # The credential file exists, with the service account, while Prowler runs.
+        credential_path = Path(arguments[arguments.index("--credentials-file") + 1])
+        self.credential_contents.append(credential_path.read_text(encoding="utf-8"))
         output_directory = Path(arguments[arguments.index("--output-directory") + 1])
         (output_directory / OUTPUT_ARTIFACT_FILENAME).write_bytes(self.payload)
         return CommandResult(
@@ -223,53 +264,33 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _CredentialLease:
-    path: Path
-    lifecycle: list[str]
-
-    def cleanup(self) -> None:
-        self.lifecycle.append("cleanup")
-
-
-@dataclass
-class _CredentialLeaseFactory:
-    lifecycle: list[str]
-    calls: list[tuple[SecretStr, str]] = field(default_factory=list)
-
-    def create(self, secret: SecretStr, *, suffix: str) -> _CredentialLease:
-        self.calls.append((secret, suffix))
-        self.lifecycle.append(f"create:{suffix}")
-        return _CredentialLease(
-            Path("/tmp/CANARY-GCP-CREDENTIAL.json"),  # noqa: S108 - leak canary
-            self.lifecycle,
-        )
-
-
 def test_fake_engine_proves_exact_gcp_subprocess_arguments(
-    gcp_form: dict[str, object], gcp_ocsf_record_factory: Any
+    gcp_form: dict[str, object], gcp_ocsf_record_factory: Any, tmp_path: Path
 ) -> None:
     """The real client composition emits exact non-shell full-scope argv."""
-    lifecycle: list[str] = []
-    engine = _Engine(json.dumps([gcp_ocsf_record_factory("argv")]).encode(), lifecycle)
+    engine = _Engine(json.dumps([gcp_ocsf_record_factory("argv")]).encode())
     engine_factory = _EngineFactory(engine)
-    leases = _CredentialLeaseFactory(lifecycle)
     contract = _contract()
-    contract._client_factory = ProwlerClientFactory(engine_factory, leases)
-
-    contract.execute(
-        ProwlerConfig(executable_path="/fake/prowler"),
-        contract.parse_input(gcp_form),
+    contract._client_factory = ProwlerClientFactory(
+        engine_factory, TemporaryCredentialLeaseFactory(temporary_root=tmp_path)
     )
+    provider = contract.parse_input(
+        gcp_form, credential_attachment=ATTACHMENT
+    ).with_resolved_secret(parse_resolved_secret(_GCP_PAYLOAD))
+
+    contract.execute(ProwlerConfig(executable_path="/fake/prowler"), provider)
 
     assert engine_factory.calls == 1
     assert len(engine.requests) == 1
     request = engine.requests[0]
+    credential_path = request.arguments[
+        request.arguments.index("--credentials-file") + 1
+    ]
     assert tuple(request.arguments) == (
         "gcp",
         "--credentials-file",
-        "/tmp/CANARY-GCP-CREDENTIAL.json",  # noqa: S108 - leak canary
-        "--project-ids",
+        credential_path,
+        "--project-id",
         "PROJECT-ID-CANARY",
         "--severity",
         "critical",
@@ -287,16 +308,14 @@ def test_fake_engine_proves_exact_gcp_subprocess_arguments(
         "-M",
         "json-ocsf",
     )
-    assert request.environment == ()
+    assert "GOOGLE_APPLICATION_CREDENTIALS" in {name for name, _ in request.environment}
     assert not {"-c", "--service", "--services", "--compliance"}.intersection(
         request.arguments
     )
-    assert len(leases.calls) == 1
-    assert leases.calls[0][0].get_secret_value() == (
-        '{"private_key":"SERVICE-ACCOUNT-JSON-CANARY",' '"form":"FORM-CANARY"}'
-    )
-    assert leases.calls[0][1] == ".json"
-    assert lifecycle == ["create:.json", "engine", "cleanup"]
+    assert engine.credential_contents == [_SERVICE_ACCOUNT_JSON]
+    # The temporary credential is gone once the run ended.
+    assert not Path(credential_path).exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_mapping_filters_normalizes_preserves_order_and_projects_outputs(
@@ -321,7 +340,8 @@ def test_mapping_filters_normalizes_preserves_order_and_projects_outputs(
     contract._client_factory = factory
 
     findings = contract.execute(
-        ProwlerConfig(), contract.parse_input(gcp_form)
+        ProwlerConfig(),
+        contract.parse_input(gcp_form, credential_attachment=ATTACHMENT),
     ).findings
     payload = contract.output_payload(findings)
 
@@ -352,6 +372,12 @@ class _InjectApi:
     def execution_callback(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("callback", inject_id, data))
 
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        self.events.append(("resolution", inject_id, {"reference": reference}))
+        return _GCP_PAYLOAD
+
 
 class _Helper:
     def __init__(self) -> None:
@@ -360,13 +386,16 @@ class _Helper:
         self.injector_logger = RecordingLogger()
 
 
-def _message(identifier: str, content: dict[str, object]) -> dict[str, object]:
+def _message(
+    identifier: str, content: dict[str, object], *, attachments: object = _ATTACHMENTS
+) -> dict[str, object]:
     return {
         "injection": {
             "inject_id": "inject-chk009",
             "injector_contract_id": identifier,
             "inject_content": content,
-        }
+        },
+        "attachments": attachments,
     }
 
 
@@ -376,9 +405,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     """Real extraction, mapping, Rich output, and terminal callbacks are exercised."""
     from prowler.injector import ProwlerInjector
 
-    service_account_json = (
-        '{"private_key":"SERVICE-ACCOUNT-JSON-CANARY",' '"form":"FORM-CANARY"}'
-    )
+    service_account_json = _SERVICE_ACCOUNT_JSON
     sensitive_canaries = (
         service_account_json,
         "SERVICE-ACCOUNT-JSON-CANARY",
@@ -426,8 +453,12 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     injector.process_message(_message(identifier, gcp_form))
 
     events = helper.api.inject.events
-    assert tuple(event[0] for event in events) == ("reception", "callback")
-    callback = events[1][2]
+    assert tuple(event[0] for event in events) == (
+        "reception",
+        "resolution",
+        "callback",
+    )
+    callback = events[2][2]
     assert callback["execution_status"] == "SUCCESS"
     structured = json.loads(callback["execution_output_structured"])
     mapped_names = tuple(json.loads(item)["value"] for item in structured["findings"])
@@ -455,6 +486,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -464,6 +496,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -484,18 +517,22 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == "gcp"
         assert event.metadata["provider"] == "gcp"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    assert validated["credential_reference"] == REFERENCE
+    for event in logs[4:]:
         assert event.metadata is not None
         assert event.metadata["gcp_project_id"] == "PROJECT-ID-CANARY"
-        assert event.metadata["gcp_credentials_present"] is True
-    success_metadata = logs[5].metadata
+        assert event.metadata["credential_secret_type"] == "GCP_SERVICE_ACCOUNT"
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(artifact)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -510,11 +547,8 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     invalid_injector.process_message(
         _message(
             identifier,
-            {
-                **gcp_form,
-                "gcp_project_id": " ",
-                "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
-            },
+            {**gcp_form, "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY"},
+            attachments=None,
         )
     )
     invalid_callback = invalid_helper.api.inject.events[1][2]
@@ -564,17 +598,10 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     assert failure_metadata["stage"] == "input_validation"
     assert failure_metadata["failure_kind"] == "invalid_input"
     assert failure_metadata["failure_summary"] == "The assessment input was invalid."
-    assert failure_metadata["operator_guidance"] == (
-        "Correct the listed assessment fields and retry."
+    assert failure_metadata["operator_guidance"] == "Credential is required."
+    assert {"location": ["credential_reference"], "type": "missing"} in (
+        failure_metadata["issues"]
     )
-    assert failure_metadata["issues"] == [
-        {"location": ["gcp", "gcp_project_id"], "type": "value_error"},
-        {
-            "location": ["gcp", "unrecognized_field"],
-            "type": "extra_forbidden",
-        },
-    ]
-    assert failure_metadata["issues_truncated"] is True
     assert invalid_logs[3].exc_info is False
     invalid_callback_metadata = invalid_logs[4].metadata
     assert invalid_callback_metadata is not None

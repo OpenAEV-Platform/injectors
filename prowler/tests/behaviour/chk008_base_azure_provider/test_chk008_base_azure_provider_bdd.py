@@ -9,7 +9,10 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -42,6 +45,23 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
+
+_ATTACHMENTS = {
+    "credential_references": [REFERENCE],
+    "authorisation_code": AUTHORISATION_CODE,
+}
+# The credential carries everything the Azure form no longer asks for.
+_AZURE_PAYLOAD = {
+    "type": "AZURE_SERVICE_PRINCIPAL",
+    "value": {
+        "azure_environment": "AzureCloud",
+        "azure_client_id": "CANARY-CLIENT",
+        "azure_client_secret": "CANARY-SECRET",
+        "azure_tenant_id": "CANARY-TENANT",
+        "azure_subscription_id": "subscription-123",
+    },
+}
 
 
 def _contract() -> Any:
@@ -134,11 +154,6 @@ def test_default_registration_identity_fields_and_outputs() -> None:
     assert content["external_id"] == "prowler:azure"
     assert tuple(field["key"] for field in content["fields"]) == (
         CREDENTIAL_REFERENCE_KEY,
-        "azure_tenant_id",
-        "azure_client_id",
-        "azure_client_secret",
-        "azure_subscription_id",
-        "azure_provider",
     )
     assert tuple(output["field"] for output in content["outputs"]) == (
         "findings",
@@ -156,16 +171,32 @@ def test_default_registration_identity_fields_and_outputs() -> None:
         "azure_provider",
     ),
 )
-def test_structurally_blank_input_is_rejected_before_dispatch(
+def test_credential_fields_are_rejected_before_dispatch(
     azure_form: dict[str, object], field_name: str
 ) -> None:
-    """Inherited Azure validation remains structural, local, and pre-dispatch."""
+    """The credential and what it provides are never form values."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract()
     contract._client_factory = factory
 
     with pytest.raises(ValueError):
-        contract.parse_input({**azure_form, field_name: " \t"})
+        contract.parse_input(
+            {**azure_form, field_name: "value"}, credential_attachment=ATTACHMENT
+        )
+
+    assert factory.calls == []
+
+
+def test_input_without_a_credential_reference_is_rejected_before_dispatch(
+    azure_form: dict[str, object],
+) -> None:
+    """An Azure inject needs a credential reference to run at all."""
+    factory = _ClientFactory(CommandResult(specification=_specification()))
+    contract = _contract()
+    contract._client_factory = factory
+
+    with pytest.raises(ValueError):
+        contract.parse_input(azure_form, credential_attachment=None)
 
     assert factory.calls == []
 
@@ -185,7 +216,10 @@ def test_valid_request_invokes_client_once_without_narrowing(
     contract = _contract()
     contract._client_factory = factory
 
-    outcome = contract.execute(ProwlerConfig(), contract.parse_input(azure_form))
+    outcome = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(azure_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2] == ()
@@ -222,30 +256,19 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _NoCredentialLeaseFactory:
-    calls: int = 0
-
-    def create(self, secret: Any, *, suffix: str) -> Any:
-        del secret, suffix
-        self.calls += 1
-        raise AssertionError("Azure must not create a temporary credential file")
-
-
 def test_fake_engine_proves_exact_azure_subprocess_arguments(
     azure_form: dict[str, object], azure_ocsf_record_factory: Any
 ) -> None:
     """The real client composition emits exact non-shell full-scope argv."""
     engine = _Engine(json.dumps([azure_ocsf_record_factory("argv")]).encode())
     engine_factory = _EngineFactory(engine)
-    leases = _NoCredentialLeaseFactory()
     contract = _contract()
-    contract._client_factory = ProwlerClientFactory(engine_factory, leases)
+    contract._client_factory = ProwlerClientFactory(engine_factory)
+    provider = contract.parse_input(
+        azure_form, credential_attachment=ATTACHMENT
+    ).with_resolved_secret(parse_resolved_secret(_AZURE_PAYLOAD))
 
-    contract.execute(
-        ProwlerConfig(executable_path="/fake/prowler"),
-        contract.parse_input(azure_form),
-    )
+    contract.execute(ProwlerConfig(executable_path="/fake/prowler"), provider)
 
     assert engine_factory.calls == 1
     assert len(engine.requests) == 1
@@ -253,7 +276,7 @@ def test_fake_engine_proves_exact_azure_subprocess_arguments(
     assert tuple(request.arguments) == (
         "azure",
         "--sp-env-auth",
-        "--subscription-ids",
+        "--subscription-id",
         "subscription-123",
         "--azure-region",
         "AzureCloud",
@@ -274,14 +297,16 @@ def test_fake_engine_proves_exact_azure_subprocess_arguments(
         "json-ocsf",
     )
     assert tuple(name for name, _ in request.environment) == (
-        "AZURE_TENANT_ID",
+        "AZURE_AUTHORITY_HOST",
         "AZURE_CLIENT_ID",
         "AZURE_CLIENT_SECRET",
+        "AZURE_SUBSCRIPTION_ID",
+        "AZURE_TENANT_ID",
     )
+    assert all(isinstance(value, SecretStr) for _, value in request.environment)
     assert not {"-c", "--service", "--services", "--compliance"}.intersection(
         request.arguments
     )
-    assert leases.calls == 0
 
 
 def test_mapping_filters_normalizes_preserves_order_and_projects_outputs(
@@ -306,7 +331,8 @@ def test_mapping_filters_normalizes_preserves_order_and_projects_outputs(
     contract._client_factory = factory
 
     findings = contract.execute(
-        ProwlerConfig(), contract.parse_input(azure_form)
+        ProwlerConfig(),
+        contract.parse_input(azure_form, credential_attachment=ATTACHMENT),
     ).findings
     payload = contract.output_payload(findings)
 
@@ -337,6 +363,12 @@ class _InjectApi:
     def execution_callback(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("callback", inject_id, data))
 
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        self.events.append(("resolution", inject_id, {"reference": reference}))
+        return _AZURE_PAYLOAD
+
 
 class _Helper:
     def __init__(self) -> None:
@@ -345,13 +377,16 @@ class _Helper:
         self.injector_logger = RecordingLogger()
 
 
-def _message(identifier: str, content: dict[str, object]) -> dict[str, object]:
+def _message(
+    identifier: str, content: dict[str, object], *, attachments: object = _ATTACHMENTS
+) -> dict[str, object]:
     return {
         "injection": {
             "inject_id": "inject-chk008",
             "injector_contract_id": identifier,
             "inject_content": content,
-        }
+        },
+        "attachments": attachments,
     }
 
 
@@ -394,8 +429,12 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     injector.process_message(_message(identifier, azure_form))
 
     events = helper.api.inject.events
-    assert tuple(event[0] for event in events) == ("reception", "callback")
-    callback = events[1][2]
+    assert tuple(event[0] for event in events) == (
+        "reception",
+        "resolution",
+        "callback",
+    )
+    callback = events[2][2]
     assert callback["execution_status"] == "SUCCESS"
     structured = json.loads(callback["execution_output_structured"])
     mapped_names = tuple(json.loads(item)["value"] for item in structured["findings"])
@@ -419,6 +458,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -428,6 +468,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -448,21 +489,23 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == "azure"
         assert event.metadata["provider"] == "azure"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    assert validated["credential_reference"] == REFERENCE
+    for event in logs[4:]:
         assert event.metadata is not None
-        assert event.metadata["azure_tenant_id_present"] is True
-        assert event.metadata["azure_client_id_present"] is True
-        assert event.metadata["azure_client_secret_present"] is True
+        assert event.metadata["credential_secret_type"] == "AZURE_SERVICE_PRINCIPAL"
         assert event.metadata["azure_subscription_id"] == "subscription-123"
         assert event.metadata["azure_provider"] == "AzureCloud"
-    success_metadata = logs[5].metadata
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(artifact)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -475,9 +518,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     invalid_injector = ProwlerInjector(
         _config(), invalid_helper, registry=DEFAULT_PROWLER_CONTRACTS
     )
-    invalid_injector.process_message(
-        _message(identifier, {**azure_form, "azure_subscription_id": " "})
-    )
+    invalid_injector.process_message(_message(identifier, azure_form, attachments=None))
     invalid_callback = invalid_helper.api.inject.events[1][2]
     assert invalid_callback["execution_status"] == "ERROR"
     assert all(marker not in json.dumps(invalid_callback) for marker in canaries)
@@ -519,14 +560,9 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     assert failure_metadata["stage"] == "input_validation"
     assert failure_metadata["failure_kind"] == "invalid_input"
     assert failure_metadata["failure_summary"] == "The assessment input was invalid."
-    assert failure_metadata["operator_guidance"] == (
-        "Azure subscription ID has an invalid value."
-    )
+    assert failure_metadata["operator_guidance"] == "Credential is required."
     assert failure_metadata["issues"] == [
-        {
-            "location": ["azure", "azure_subscription_id"],
-            "type": "value_error",
-        }
+        {"location": ["credential_reference"], "type": "missing"}
     ]
     assert invalid_logs[3].exc_info is False
     invalid_callback_metadata = invalid_logs[4].metadata

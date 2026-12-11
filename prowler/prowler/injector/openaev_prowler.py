@@ -10,9 +10,9 @@ from typing import Literal
 
 from pyoaev.credential import (
     AwsAssumeRoleSecret,
-    CredentialErrorCode,
-    CredentialResolutionError,
+    ResolvedSecret,
     get_credential_attachment,
+    parse_resolved_secret,
     resolve_credential_attachment,
 )
 from pyoaev.helpers import OpenAEVInjectorHelper
@@ -23,7 +23,6 @@ from prowler.contracts.base import (
     BaseProwlerContract,
     ContractExecutionOutcome,
     ContractInputError,
-    ContractInputIssue,
 )
 from prowler.injector.authentication import (
     AwsAccountMismatchError,
@@ -59,14 +58,10 @@ from prowler.injector.failure_taxonomy import (
 from prowler.injector.lifecycle_metadata import LifecycleMetadataBuilder
 from prowler.models import ConfigLoader
 from prowler.models.provider_inputs import (
-    AWS_PROVIDER_INPUTS,
-    AwsReferenceProviderInput,
+    AwsProviderInput,
     CredentialReferenceProviderInput,
-    KubernetesReferenceProviderInput,
     ProviderInput,
 )
-
-_LEGACY_CREDENTIAL_SOURCE = "the inject credential fields"
 
 
 class _Stage(Enum):
@@ -307,8 +302,8 @@ class ProwlerInjector:
     ) -> ProviderInput:
         """Strictly parse the injection content into a provider input.
 
-        The credential attachment of the job, when present, selects the
-        reference path of the contract input instead of its legacy fields.
+        The credential attachment of the job is the only source of the provider
+        access: an inject without one is rejected by the contract input.
         """
         run.stage = _Stage.INPUT_VALIDATION
         content = injection.get("inject_content")
@@ -343,24 +338,11 @@ class ProwlerInjector:
         """Resolve the referenced credential just in time for this execution.
 
         Runs after the reception acknowledgment and before the callback, while
-        the inject authorisation code is valid. Legacy inputs are returned
-        unchanged and send no resolution request.
+        the inject authorisation code is valid.
         """
-        if not isinstance(provider, CredentialReferenceProviderInput):
-            return provider
         run.stage = _Stage.CREDENTIAL_RESOLUTION
         reference = provider.credential_attachment.reference
-        if isinstance(provider, KubernetesReferenceProviderInput):
-            # No credential type maps to Kubernetes: no secret can be used.
-            raise CredentialResolutionError(
-                CredentialErrorCode.CREDENTIAL_INCOMPATIBLE, reference
-            )
-        resolved_secret = resolve_credential_attachment(
-            self.helper.api,
-            run.inject_id,
-            provider.credential_attachment,
-            provider.provider,
-        )
+        resolved_secret = self._resolve_secret(run.inject_id, provider)
         resolved = provider.with_resolved_secret(resolved_secret)
         run.provider = resolved
         self._log(
@@ -381,26 +363,34 @@ class ProwlerInjector:
             # The form fields are hidden with the credential manager: the
             # region, subscription, or project must be set on the credential.
             raise CredentialScopeMissingError(reference, missing)
-        if isinstance(resolved, AwsReferenceProviderInput):
-            # A form value the credential overrides is ignored: only the ones
-            # in use, the credential having no account or endpoint, are checked.
-            issues = resolved.form_fallback_issues()
-            if issues:
-                raise ContractInputError.from_validation(
-                    tuple(
-                        ContractInputIssue(("aws", field), error_type)
-                        for field, error_type in issues
-                    )
-                )
-            if isinstance(resolved_secret, AwsAssumeRoleSecret):
-                # The role ARN names the account it lives in: a credential for
-                # another account is rejected before Prowler scans it. The
-                # account set on the credential wins over the one of the form.
-                account = aws_account_from_role_arn(resolved_secret.aws_role_arn)
-                expected = resolved.effective_aws_account_id
-                if account is not None and expected and account != expected:
-                    raise AwsAccountMismatchError(reference, expected, account)
+        if isinstance(resolved, AwsProviderInput) and isinstance(
+            resolved_secret, AwsAssumeRoleSecret
+        ):
+            # The role ARN names the account it lives in: a credential naming
+            # another account is rejected before Prowler scans it.
+            account = aws_account_from_role_arn(resolved_secret.aws_role_arn)
+            expected = resolved.effective_aws_account_id
+            if account is not None and expected and account != expected:
+                raise AwsAccountMismatchError(reference, expected, account)
         return resolved
+
+    def _resolve_secret(
+        self, inject_id: str, provider: CredentialReferenceProviderInput
+    ) -> ResolvedSecret:
+        """Resolve the secret of the reference, checked against the provider.
+
+        No platform credential type maps to Kubernetes: its picker lists every
+        credential, so the secret is resolved without a type check.
+        """
+        attachment = provider.credential_attachment
+        if provider.provider == "kubernetes":
+            payload = self.helper.api.inject.resolve_attachment_secret(
+                inject_id, attachment.reference, attachment.authorisation_code
+            )
+            return parse_resolved_secret(payload, reference=attachment.reference)
+        return resolve_credential_attachment(
+            self.helper.api, inject_id, attachment, provider.provider
+        )
 
     def _report_authentication(
         self,
@@ -413,7 +403,7 @@ class ProwlerInjector:
         Prowler prints its credentials box only once the provider authenticated,
         so its presence is the authentication success evidence, even when the
         scan fails afterwards. An AWS account other than the one set on the
-        inject is reported as a warning: the findings belong to that account.
+        credential is reported as a warning: the findings belong to that account.
         """
         try:
             authentication = parse_authentication(outcome.command_result.stdout)
@@ -452,8 +442,8 @@ class ProwlerInjector:
         provider: ProviderInput,
         authentication: CloudAuthentication,
     ) -> None:
-        """Warn when Prowler scanned another AWS account than the inject's."""
-        if not isinstance(provider, AWS_PROVIDER_INPUTS):
+        """Warn when Prowler scanned another AWS account than the credential's."""
+        if not isinstance(provider, AwsProviderInput):
             return
         account = authentication.aws_account_id
         expected = provider.effective_aws_account_id
@@ -473,15 +463,13 @@ class ProwlerInjector:
             "prerequisite_check",
             "WARNING",
             f"Prowler authenticated against AWS account {account}, not the AWS "
-            f"account {expected} set on this inject: the findings "
+            f"account {expected} set on the credential: the findings "
             f"belong to account {account}.",
         )
 
     @staticmethod
     def _credential_source(provider: ProviderInput) -> str:
         """Name the credential used, never its value."""
-        if not isinstance(provider, CredentialReferenceProviderInput):
-            return _LEGACY_CREDENTIAL_SOURCE
         reference = _safe_text(provider.credential_attachment.reference)
         source = f"credential reference {reference}"
         if provider.resolved_secret is not None:

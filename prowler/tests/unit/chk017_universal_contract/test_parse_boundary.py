@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.support import ATTACHMENT
 
 from prowler.contracts import (
     DEFAULT_PROWLER_CONTRACTS,
@@ -83,16 +84,20 @@ def test_provider_select_parses_each_provider_to_strict_model(
     """Assert a valid provider select parses to the exact strict provider model."""
     contract = _contract()
     form = {**provider_forms[provider], PROVIDER_KEY: [provider]}
-    parsed = contract.parse_input(form)
+    parsed = contract.parse_input(form, credential_attachment=ATTACHMENT)
     fixed = _fixed(provider)
-    expected = fixed.parse_input(provider_forms[provider])
+    expected = fixed.parse_input(
+        provider_forms[provider], credential_attachment=ATTACHMENT
+    )
     assert type(parsed) is type(expected)
     assert parsed == expected
     # Explicit empty scope selects mean the same "none" scope.
     empty_scopes: dict[str, list[str]] = {COMPLIANCE_KEY: []}
     if provider in SERVICE_KEYS:
         empty_scopes[SERVICE_KEYS[provider]] = []
-    parsed_empty = contract.parse_input({**form, **empty_scopes})
+    parsed_empty = contract.parse_input(
+        {**form, **empty_scopes}, credential_attachment=ATTACHMENT
+    )
     assert parsed_empty == expected
 
 
@@ -110,7 +115,7 @@ def test_missing_or_empty_provider_select_reports_select_missing(
     )
     for form in cases:
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (
             ContractInputIssue((PROVIDER_KEY,), "select_missing"),
         )
@@ -128,7 +133,10 @@ def test_multi_element_provider_select_reports_select_multiple(
         ["provider-canary-a", "provider-canary-b"],
     ):
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input({**provider_forms[provider], PROVIDER_KEY: submitted})
+            contract.parse_input(
+                {**provider_forms[provider], PROVIDER_KEY: submitted},
+                credential_attachment=ATTACHMENT,
+            )
         assert excinfo.value.issues == (
             ContractInputIssue((PROVIDER_KEY,), "select_multiple"),
         )
@@ -153,7 +161,10 @@ def test_unknown_provider_value_reports_select_unknown_value(
     )
     for submitted in cases:
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input({**provider_forms[provider], PROVIDER_KEY: submitted})
+            contract.parse_input(
+                {**provider_forms[provider], PROVIDER_KEY: submitted},
+                credential_attachment=ATTACHMENT,
+            )
         assert excinfo.value.issues == (
             ContractInputIssue((PROVIDER_KEY,), "select_unknown_value"),
         )
@@ -179,7 +190,7 @@ def test_scope_select_malformed_or_unknown_scalar_reports_unknown_value(
             key: submitted,
         }
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (
             ContractInputIssue((key,), "select_unknown_value"),
         )
@@ -206,7 +217,7 @@ def test_scope_select_multiple_reports_select_multiple(
             key: submitted,
         }
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (ContractInputIssue((key,), "select_multiple"),)
         assert "scope-canary-a" not in str(excinfo.value)
 
@@ -239,7 +250,7 @@ def test_scope_unknown_value_reports_select_unknown_value(
             key: submitted,
         }
         with pytest.raises(ContractInputError) as excinfo:
-            contract.parse_input(form)
+            contract.parse_input(form, credential_attachment=ATTACHMENT)
         assert excinfo.value.issues == (
             ContractInputIssue((key,), "select_unknown_value"),
         )
@@ -274,7 +285,7 @@ def test_both_scopes_set_reports_single_scope_conflict(
         COMPLIANCE_KEY: [compliance],
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((SERVICE_KEYS[provider], COMPLIANCE_KEY), "scope_conflict"),
     )
@@ -298,7 +309,7 @@ def test_scope_provider_mismatch_reports_closed_type(
         key: [value],
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((key,), "scope_provider_mismatch"),
     )
@@ -317,7 +328,7 @@ def test_provider_key_rejected_first_even_with_invalid_selects(
         "provider": "aws",
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue(("provider",), "extra_forbidden"),
     )
@@ -331,16 +342,13 @@ def test_select_validation_precedes_provider_model_validation(
     """Assert a scope issue is reported alone while the model would also fail."""
     contract = _contract()
     form = {
-        **{
-            key: value
-            for key, value in provider_forms["aws"].items()
-            if key != "aws_region"
-        },
+        **provider_forms["aws"],
         PROVIDER_KEY: ["aws"],
         SERVICE_KEYS["aws"]: ["scope-canary-bad"],
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        # No credential: the provider model would reject this inject too.
+        contract.parse_input(form, credential_attachment=None)
     assert excinfo.value.issues == (
         ContractInputIssue((SERVICE_KEYS["aws"],), "select_unknown_value"),
     )
@@ -359,7 +367,7 @@ def test_conflict_precedes_mismatch(
         COMPLIANCE_KEY: ["iso27001/aws"],
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((SERVICE_KEYS["azure"], COMPLIANCE_KEY), "scope_conflict"),
     )
@@ -377,63 +385,32 @@ def test_structural_issues_precede_conflict(
         COMPLIANCE_KEY: ["iso27001/gcp"],
     }
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert excinfo.value.issues == (
         ContractInputIssue((SERVICE_KEYS["gcp"],), "select_multiple"),
     )
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-@pytest.mark.parametrize("mode", ("absent", "empty", "non-empty"))
-def test_wrong_provider_fields_stripped_without_issues(
-    provider: str,
-    mode: str,
-    provider_forms: dict[str, dict[str, str]],
+@pytest.mark.parametrize("field", ("aws_access_key_id", "kubernetes_context"))
+def test_stale_provider_form_fields_are_rejected_value_free(
+    provider: str, field: str
 ) -> None:
-    """Assert non-selected-provider fields are stripped, never validated or reported."""
+    """Assert a field no provider form carries is rejected, never its value."""
     contract = _contract()
-    foreign_keys = tuple(
-        key for other in PROVIDERS if other != provider for key in provider_forms[other]
-    )
-    if mode == "absent":
-        form: dict[str, object] = {PROVIDER_KEY: [provider]}
-    elif mode == "empty":
-        form = {key: "" for key in foreign_keys}
-        form[PROVIDER_KEY] = [provider]
-    else:
-        form = {
-            **{
-                key: value
-                for other in PROVIDERS
-                if other != provider
-                for key, value in provider_forms[other].items()
-            },
-            PROVIDER_KEY: [provider],
-        }
+    form = {PROVIDER_KEY: [provider], field: "stale-field-canary"}
     with pytest.raises(ContractInputError) as excinfo:
-        contract.parse_input(form)
-    fixed = _fixed(provider)
-    with pytest.raises(ContractInputError) as fixed_error:
-        fixed.parse_input({})
-    assert excinfo.value.issues == fixed_error.value.issues
-    for key in foreign_keys:
-        assert not any(key in issue.location for issue in excinfo.value.issues)
+        contract.parse_input(form, credential_attachment=ATTACHMENT)
+    assert excinfo.value.issues == (
+        ContractInputIssue((provider, field), "extra_forbidden"),
+    )
+    assert "stale-field-canary" not in str(excinfo.value)
 
 
-def test_aws_empty_optional_normalization_only_when_aws_selected(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
-    """Assert AWS empty-optional normalization matches the fixed aws boundary."""
-    aws_form = {
-        **provider_forms["aws"],
-        "aws_endpoint_url": "",
-        "aws_session_token": "",
-    }
-    fixed = _fixed("aws")
-    expected = fixed.parse_input(aws_form)
+def test_credential_reference_key_is_dropped_before_the_model() -> None:
+    """Assert the platform-side credential picker value is never a model input."""
     contract = _contract()
-    parsed = contract.parse_input({**aws_form, PROVIDER_KEY: ["aws"]})
-    assert parsed == expected
+    form = {PROVIDER_KEY: ["aws"], "credential_reference": ["reference-canary"]}
+    parsed = contract.parse_input(form, credential_attachment=ATTACHMENT)
     assert isinstance(parsed, AwsProviderInput)
-    assert parsed.aws_endpoint_url is None
-    assert parsed.aws_session_token is None
+    assert parsed == _fixed("aws").parse_input({}, credential_attachment=ATTACHMENT)

@@ -8,8 +8,14 @@ from pathlib import Path
 from typing import Any, cast, get_args
 
 import pytest
-from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import (
+    GcpServiceAccountSecret,
+    MaterializedCredential,
+    ResolvedSecret,
+    parse_resolved_secret,
+)
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -24,6 +30,7 @@ from prowler._core.prowler_client import (
 from prowler.contracts import (
     CREDENTIAL_REFERENCE_KEY,
     DEFAULT_PROWLER_CONTRACTS,
+    ContractInputError,
     stable_contract_id,
 )
 from prowler.models.configs.config_loader import (
@@ -31,9 +38,14 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from prowler.models.provider_inputs import AwsProviderInput
 
-from .conftest import RecordingLogger
+from .conftest import (
+    ATTACHMENTS,
+    GCP_PAYLOAD,
+    PROJECT_ID,
+    SERVICE_ACCOUNT_CANARY,
+    RecordingLogger,
+)
 
 _ROUTES = (("gcp/iam", "iam"), ("gcp/compute", "compute"))
 _CREDENTIAL_PATH = Path(
@@ -47,6 +59,7 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 
 
 def _specification(arguments: tuple[str, ...] = ()) -> ExecutionSpecification:
@@ -83,6 +96,13 @@ def _contract(route: str) -> Any:
     return DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route)))
 
 
+def _resolved_gcp(contract: Any, form: dict[str, object]) -> Any:
+    """Parse the GCP form, then attach its resolved service account."""
+    secret = parse_resolved_secret(GCP_PAYLOAD)
+    provider = contract.parse_input(form, credential_attachment=ATTACHMENT)
+    return provider.with_resolved_secret(secret)
+
+
 @pytest.mark.parametrize(("route", "service"), _ROUTES)
 def test_route_selects_exact_typed_service_once(
     route: str, service: str, gcp_form: dict[str, object]
@@ -92,7 +112,10 @@ def test_route_selects_exact_typed_service_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    contract.execute(ProwlerConfig(), contract.parse_input(gcp_form))
+    contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(gcp_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2:] == ((), service)
@@ -152,8 +175,6 @@ def test_registry_has_32_canonical_contracts_with_exact_provider_fields() -> Non
         assert service.casefold() in content["label"]["en"].casefold()
         assert tuple(field["key"] for field in content["fields"]) == (
             CREDENTIAL_REFERENCE_KEY,
-            "gcp_service_account_json",
-            "gcp_project_id",
         )
         assert all(route in output["labels"] for output in content["outputs"])
 
@@ -177,43 +198,30 @@ def test_unsupported_contract_selector_is_rejected_pre_client(
     contract = InvalidServiceContract(factory)
 
     with pytest.raises(ValueError, match="unsupported GCP service selector"):
-        contract.execute(ProwlerConfig(), contract.parse_input(gcp_form))
+        contract.execute(
+            ProwlerConfig(),
+            contract.parse_input(gcp_form, credential_attachment=ATTACHMENT),
+        )
 
     assert factory.calls == []
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    (
-        "gcp_service_account_json",
-        "gcp_project_id",
-    ),
-)
-def test_blank_provider_field_is_rejected_pre_client(
-    gcp_form: dict[str, object], field_name: str
+@pytest.mark.parametrize(("route", "_service"), _ROUTES)
+def test_missing_credential_is_rejected_pre_client(
+    gcp_form: dict[str, object], route: str, _service: str
 ) -> None:
-    """Service routes inherit structural nonblank validation before execution."""
+    """Service routes require the credential reference before execution."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
-    contract = _contract("gcp/iam")
+    contract = _contract(route)
     contract._client_factory = factory
 
-    with pytest.raises(ValueError):
-        contract.parse_input({**gcp_form, field_name: " \t"})
+    with pytest.raises(ContractInputError) as caught:
+        contract.parse_input(gcp_form, credential_attachment=None)
 
+    assert [(issue.location, issue.error_type) for issue in caught.value.issues] == [
+        (("credential_reference",), "missing")
+    ]
     assert factory.calls == []
-
-
-def test_nonblank_provider_fields_receive_no_semantic_or_live_validation() -> None:
-    """Opaque nonblank values parse locally without cloud access."""
-    provider = _contract("gcp/compute").parse_input(
-        {
-            "gcp_service_account_json": "!",
-            "gcp_project_id": "?",
-        }
-    )
-
-    assert provider.gcp_service_account_json.get_secret_value() == "!"
-    assert provider.gcp_project_id == "?"
 
 
 def test_mapping_preserves_duplicates_order_shared_outputs_and_dynamic_trace(
@@ -239,7 +247,7 @@ def test_mapping_preserves_duplicates_order_shared_outputs_and_dynamic_trace(
     )
     contract = _contract("gcp/compute")
     contract._client_factory = factory
-    provider = contract.parse_input(gcp_form)
+    provider = _resolved_gcp(contract, gcp_form)
 
     outcome = contract.execute(ProwlerConfig(), provider)
     payload = contract.output_payload(outcome.findings)
@@ -275,7 +283,7 @@ def test_mapping_preserves_duplicates_order_shared_outputs_and_dynamic_trace(
     assert outcome.raw_output_bytes == len(artifact)
     assert "gcp/compute" in trace
     assert "service=compute" in trace
-    assert str(gcp_form["gcp_service_account_json"]) not in trace
+    assert SERVICE_ACCOUNT_CANARY not in trace
 
 
 @dataclass
@@ -285,7 +293,7 @@ class _Engine:
     requests: list[ValidatedCommandRequest] = field(default_factory=list)
 
     def run(self, request: ValidatedCommandRequest) -> CommandResult:
-        assert self.lifecycle == ["create:.json"]
+        assert self.lifecycle == ["materialize"]
         self.lifecycle.append("engine")
         self.requests.append(request)
         arguments = tuple(request.arguments)
@@ -327,7 +335,7 @@ class _EngineFactory:
 @dataclass
 class _CredentialLease:
     lifecycle: list[str]
-    path: Path = _CREDENTIAL_PATH
+    credential: MaterializedCredential
 
     def cleanup(self) -> None:
         self.lifecycle.append("cleanup")
@@ -336,17 +344,31 @@ class _CredentialLease:
 @dataclass
 class _CredentialLeaseFactory:
     lifecycle: list[str]
-    calls: list[tuple[SecretStr, str]] = field(default_factory=list)
+    calls: list[tuple[ResolvedSecret, str | None]] = field(default_factory=list)
 
-    def create(self, secret: SecretStr, *, suffix: str) -> _CredentialLease:
-        self.calls.append((secret, suffix))
-        self.lifecycle.append(f"create:{suffix}")
-        return _CredentialLease(self.lifecycle)
+    def materialize(
+        self, resolved_secret: ResolvedSecret, *, reference: str | None = None
+    ) -> _CredentialLease:
+        self.calls.append((resolved_secret, reference))
+        self.lifecycle.append("materialize")
+        credential = MaterializedCredential(
+            secret_type=resolved_secret.secret_type,
+            env={"GOOGLE_APPLICATION_CREDENTIALS": str(_CREDENTIAL_PATH)},
+            files=[],
+        )
+        return _CredentialLease(self.lifecycle, credential)
 
 
 class _InjectApi:
     def __init__(self) -> None:
         self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        del inject_id, authorisation_code
+        assert reference == ATTACHMENT.reference
+        return GCP_PAYLOAD
 
     def execution_reception(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("reception", inject_id, data))
@@ -378,7 +400,8 @@ def _message(route: str, service: str, content: dict[str, object]) -> dict[str, 
             "inject_id": f"inject-{service}",
             "injector_contract_id": str(stable_contract_id(route)),
             "inject_content": content,
-        }
+        },
+        "attachments": ATTACHMENTS,
     }
 
 
@@ -416,8 +439,8 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         "gcp",
         "--credentials-file",
         str(_CREDENTIAL_PATH),
-        "--project-ids",
-        "PROJECT-CANARY",
+        "--project-id",
+        PROJECT_ID,
         "--services",
         service,
         "--output-directory",
@@ -434,9 +457,9 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
     )
     assert "-c" not in engine.requests[0].arguments
     assert len(leases.calls) == 1
-    assert leases.calls[0][0].get_secret_value() == gcp_form["gcp_service_account_json"]
-    assert leases.calls[0][1] == ".json"
-    assert lifecycle == ["create:.json", "engine", "cleanup"]
+    assert isinstance(leases.calls[0][0], GcpServiceAccountSecret)
+    assert leases.calls[0][1] == ATTACHMENT.reference
+    assert lifecycle == ["materialize", "engine", "cleanup"]
     assert tuple(event[0] for event in helper.api.inject.events) == (
         "reception",
         "callback",
@@ -456,10 +479,9 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         "[PROWLER] Raw OCSF evidence (bounded preview)"
     )
     assert "excluded" not in callback["execution_message"][:raw_section_index]
-    assert str(gcp_form["gcp_project_id"]) in callback["execution_message"]
+    assert PROJECT_ID in callback["execution_message"]
     callback_excluded_canaries = (
-        gcp_form["gcp_service_account_json"],
-        "FORM-CANARY",
+        SERVICE_ACCOUNT_CANARY,
         "PROCESS-ARGV-CANARY",
         "PROCESS-ENV-NAME-CANARY",
         "PROCESS-ENV-VALUE-CANARY",
@@ -480,6 +502,7 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -489,6 +512,7 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -510,18 +534,21 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == route
         assert event.metadata["provider"] == "gcp"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    for event in logs[4:]:
         assert event.metadata is not None
-        assert event.metadata["gcp_project_id"] == "PROJECT-CANARY"
-        assert event.metadata["gcp_credentials_present"] is True
-    success_metadata = logs[5].metadata
+        assert event.metadata["gcp_project_id"] == PROJECT_ID
+        assert event.metadata["credential_secret_type"] == "GCP_SERVICE_ACCOUNT"
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(engine.payload)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -541,7 +568,6 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
             service,
             {
                 **gcp_form,
-                "gcp_project_id": " ",
                 "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
             },
         )
@@ -558,7 +584,7 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         for marker in log_excluded_canaries
     )
     assert engine_factory.calls == 1
-    assert lifecycle == ["create:.json", "engine", "cleanup"]
+    assert lifecycle == ["materialize", "engine", "cleanup"]
 
     invalid_logs = invalid_helper.injector_logger.events
     assert tuple((event.level, event.message) for event in invalid_logs) == (
@@ -601,7 +627,6 @@ def test_runtime_one_call_exact_service_argv_lease_outputs_and_canaries(
         "Correct the listed assessment fields and retry."
     )
     assert failure_metadata["issues"] == [
-        {"location": ["gcp", "gcp_project_id"], "type": "value_error"},
         {
             "location": ["gcp", "unrecognized_field"],
             "type": "extra_forbidden",
@@ -630,7 +655,7 @@ def test_existing_check_filter_argv_is_unchanged(
     )
     leases = _CredentialLeaseFactory(lifecycle)
     factory = ProwlerClientFactory(_EngineFactory(engine), leases)
-    provider = _contract("gcp").parse_input(gcp_form)
+    provider = _resolved_gcp(_contract("gcp"), gcp_form)
 
     factory.run(
         ProwlerConfig(executable_path="/fake/prowler"),
@@ -644,7 +669,7 @@ def test_existing_check_filter_argv_is_unchanged(
         "check-one",
     )
     assert "--services" not in engine.requests[0].arguments
-    assert lifecycle == ["create:.json", "engine", "cleanup"]
+    assert lifecycle == ["materialize", "engine", "cleanup"]
 
 
 def test_gcp_service_selector_rejects_aws_before_credential_or_engine() -> None:
@@ -653,13 +678,7 @@ def test_gcp_service_selector_rejects_aws_before_credential_or_engine() -> None:
     engine = _Engine(b"[]", lifecycle)
     leases = _CredentialLeaseFactory(lifecycle)
     factory = ProwlerClientFactory(_EngineFactory(engine), leases)
-    provider = AwsProviderInput(
-        provider="aws",
-        aws_access_key_id="access",
-        aws_secret_access_key="secret",
-        aws_account_id="123456789012",
-        aws_region="eu-west-1",
-    )
+    provider = parsed_input("aws")
 
     with pytest.raises(ValueError, match="GCP service selector"):
         factory.run(ProwlerConfig(), provider, service_selector=cast(Any, "compute"))

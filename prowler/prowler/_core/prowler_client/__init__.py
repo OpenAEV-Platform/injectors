@@ -16,7 +16,6 @@ from .contracts import (
 )
 from .credentials import (
     CredentialCleanupError,
-    TemporaryCredentialLease,
     TemporaryCredentialLeaseFactory,
 )
 from .factory import ProwlerClientFactory
@@ -52,7 +51,6 @@ __all__ = [
     "ProwlerClientConsumedError",
     "ProwlerClientFactory",
     "ServiceSelector",
-    "TemporaryCredentialLease",
     "TemporaryCredentialLeaseFactory",
     "TemporaryOutputWorkspace",
     "TemporaryOutputWorkspaceFactory",

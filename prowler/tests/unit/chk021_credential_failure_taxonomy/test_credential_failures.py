@@ -15,6 +15,7 @@ from pyoaev.credential import (  # type: ignore[import-untyped]
     InvalidResolvedSecretError,
     UnsupportedSecretTypeError,
 )
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -34,9 +35,6 @@ from prowler.injector.failure_taxonomy import (
     _GUIDANCE_BY_FAILURE_KIND,
     _SUMMARY_BY_FAILURE_KIND,
 )
-
-REFERENCE = "3f1c1e5e-0000-4000-8000-000000000001"
-AUTHORISATION_CODE = "AUTHORISATION-CODE-CANARY"
 
 PLATFORM_CODES = (
     (CredentialErrorCode.CREDENTIAL_NOT_FOUND, "credential_not_found"),
@@ -81,14 +79,8 @@ PREVIOUS_FAILURE_KINDS = frozenset(
         "unexpected_failure",
     }
 )
-# With a credential reference: it provides everything but the account.
-AWS_SCOPE = {
-    "aws_account_id": "123456789012",
-}
-AWS_MANUAL = {
-    "aws_account_id": "123456789012",
-    "aws_region": "eu-west-1",
-}
+# The form holds no provider field: everything comes from the credential.
+AWS_SCOPE: dict[str, str] = {}
 
 
 def _injector() -> ProwlerInjector:
@@ -102,7 +94,7 @@ def _classify(stage: str, error: Exception) -> Any:
 def _parse_error(route: str, content: dict[str, str]) -> ContractInputError:
     contract = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route)))
     with pytest.raises(ContractInputError) as raised:
-        contract.parse_input(content)
+        contract.parse_input(content, credential_attachment=None)
     return raised.value
 
 
@@ -164,30 +156,20 @@ def test_an_unsafe_reference_never_reaches_the_trace(reference: str | None) -> N
 @pytest.mark.parametrize(
     ("route", "content"),
     (
-        # Without a credential, the legacy fields are required.
         ("aws", AWS_SCOPE),
         ("azure/iam", {}),
         ("gcp", {}),
+        ("kubernetes", {}),
         ("universal", {"prowler_provider": "gcp"}),
-        ("aws", {**AWS_MANUAL, "aws_access_key_id": "AKIA-CANARY"}),
-        (
-            "aws",
-            {
-                "aws_access_key_id": "AKIA",
-                "aws_secret_access_key": "CANARY",
-            },
-        ),
-        # Every credential field empty: an invalid input, no credential.
-        ("aws", {**AWS_MANUAL, "aws_access_key_id": "", "aws_secret_access_key": ""}),
-        ("kubernetes", {"kubernetes_context": "context"}),
     ),
 )
-def test_missing_partial_or_non_cloud_credentials_are_invalid_input(
+def test_a_missing_credential_is_invalid_input(
     route: str, content: dict[str, str]
 ) -> None:
     failure = _classify("input_validation", _parse_error(route, content))
 
     assert failure.failure_kind == "invalid_input"
+    assert failure.operator_guidance == "Credential is required."
     assert not hasattr(failure, "credential_error_code")
 
 
@@ -240,23 +222,18 @@ def test_other_exceptions_are_still_unexpected_failures() -> None:
     assert "CANARY" not in repr(failure)
 
 
-def test_other_invalid_input_is_still_invalid_input() -> None:
-    error = _parse_error(
-        "aws",
-        {
-            **AWS_MANUAL,
-            "aws_account_id": "not-an-account",
-            "aws_access_key_id": "AKIA",
-            "aws_secret_access_key": "secret",
-        },
-    )
+def test_unknown_form_fields_are_generic_invalid_input() -> None:
+    contract = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id("aws")))
+    with pytest.raises(ContractInputError) as raised:
+        contract.parse_input(
+            {"aws_access_key_id": "AKIA-CANARY"},
+            credential_attachment=ATTACHMENT,
+        )
 
-    failure = _classify("input_validation", error)
+    failure = _classify("input_validation", raised.value)
 
     assert failure.failure_kind == "invalid_input"
-    assert failure.operator_guidance == (
-        "AWS account ID must contain exactly 12 ASCII digits."
-    )
+    assert "CANARY" not in repr(failure)
 
 
 class _TraceContract(BaseProwlerContract):
