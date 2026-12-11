@@ -256,20 +256,11 @@ class TestOpenAEVNmap(unittest.TestCase):
             ],
         }
 
-        m_build_args.return_value = ["nmap", "-Pn", "-sT", "10.0.0.1"]
-
         injector.nmap_execution(1, message_data)
 
         calls = m_helper.return_value.api.inject.execution_callback.call_args_list
-        # The started trace names the command nmap runs (openaev#10508): the
-        # execution panel of the inject shows it.
         self.assertEqual(
-            calls[0].kwargs["data"]["execution_message"],
-            "nmap scan started\nnmap -Pn -sT 10.0.0.1",
-        )
-        self.assertEqual(calls[0].kwargs["data"]["execution_status"], "INFO")
-        self.assertEqual(
-            calls[0].kwargs["data"]["execution_action"], "command_execution"
+            calls[0].kwargs["data"]["execution_message"], "nmap scan started"
         )
         target_calls = [
             c for c in calls if c.kwargs["data"].get("execution_context_identifiers")

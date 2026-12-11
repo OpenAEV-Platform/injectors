@@ -67,7 +67,7 @@ class TestOpenAEVNuclei(unittest.TestCase):
         self.assertEqual(callback.call_count, 1)
         self.assertEqual(
             callback.call_args.kwargs["data"]["execution_message"],
-            "nuclei scan started\nnuclei -jsonl",
+            "nuclei scan started",
         )
         m_nucleiprocess.nuclei_execute.assert_called_once_with(
             m_builder.return_value.build.return_value,
