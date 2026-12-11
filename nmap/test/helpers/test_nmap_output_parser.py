@@ -1,7 +1,6 @@
 from unittest import TestCase
 
 from injector_common.targets import TargetExtractionResult, TargetResolution
-
 from nmap.helpers.nmap_output_parser import NmapOutputParser
 
 

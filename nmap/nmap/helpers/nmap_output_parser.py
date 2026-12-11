@@ -1,6 +1,9 @@
 import re
 from typing import Dict, Iterable, List, Optional, Set
 
+from lxml import objectify
+from pyoaev.signatures.types import ExecutionStatus
+
 from injector_common.outcomes import (
     HOST_DOWN,
     HOST_UP,
@@ -16,8 +19,6 @@ from injector_common.targets import (
     TargetResolution,
     Targets,
 )
-from lxml import objectify
-from pyoaev.signatures.types import ExecutionStatus
 
 # Why a target got no result when nmap was terminated at its scan time limit.
 TIME_LIMIT_REASON = "scan time limit reached"

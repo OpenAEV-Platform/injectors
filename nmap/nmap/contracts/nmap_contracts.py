@@ -1,12 +1,5 @@
 from typing import List
 
-from injector_common.constants import (
-    TARGET_PROPERTY_SELECTOR_KEY,
-    TARGET_SELECTOR_KEY,
-    TARGETS_KEY,
-)
-from injector_common.scan_budget import SCAN_TIMEOUT_FIELD
-from injector_common.targets import TargetProperty, target_property_choices_dict
 from pyoaev.contracts import ContractBuilder
 from pyoaev.contracts.contract_config import (
     Contract,
@@ -28,6 +21,13 @@ from pyoaev.contracts.contract_config import (
 )
 from pyoaev.security_domain.types import SecurityDomains
 
+from injector_common.constants import (
+    TARGET_PROPERTY_SELECTOR_KEY,
+    TARGET_SELECTOR_KEY,
+    TARGETS_KEY,
+)
+from injector_common.scan_budget import SCAN_TIMEOUT_FIELD
+from injector_common.targets import TargetProperty, target_property_choices_dict
 from nmap.contracts.nmap_constants import (
     FIN_SCAN_CONTRACT,
     HOST_TIMEOUT_KEY,
