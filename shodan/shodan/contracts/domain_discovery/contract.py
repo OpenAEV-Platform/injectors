@@ -7,10 +7,13 @@ from pyoaev.contracts.contract_config import (
     ContractElement,
     ContractOutputElement,
     ContractText,
+    PrimitiveType,
     SupportedLanguage,
 )
 from pyoaev.security_domain.types import SecurityDomains
 
+from injector_common.constants import TARGETS_KEY
+from injector_common.contract_targets import manual_targets_field
 from shodan.contracts.finding_outputs import ipv4_output, ports_scan_output
 
 if TYPE_CHECKING:
@@ -31,7 +34,7 @@ class DomainDiscovery:
                     "icon": "CONFIG",
                     "title": "[CONFIG] Summary of all configurations used for the contract.",
                 },
-                "keys_list_to_string": ["hostnames"],
+                "keys_list_to_string": ["hostnames", TARGETS_KEY],
                 "keys_to_exclude": [
                     "expectations",
                     "selector_key",
@@ -158,13 +161,29 @@ class DomainDiscovery:
 
         manual_target_selector = [target_selector_field.MANUAL.key]
 
+        # In manual mode the domains queried are the hostname field when it is
+        # set, else the domains of the standard manual targets field. That
+        # field (key "targets") is what a chained scenario fills from its scope:
+        # with it the contract is targetable, and the hostname stays optional so
+        # the seed domain can be set once, in the scope.
         specific_fields = [
             ContractText(
                 key="hostname",
-                label="Hostname",
+                label="Hostname (empty: the domains below)",
+                argumentType=PrimitiveType.Domain,
                 **cls._build_conditions(
                     source_selector=source_selector_key,
                     target_selector=manual_target_selector,
+                    mandatory=False,
+                ),
+            ),
+            manual_targets_field(
+                "Domains, comma-separated (empty: taken from the targets "
+                "the scenario gives; IP addresses are ignored)",
+                **cls._build_conditions(
+                    source_selector=source_selector_key,
+                    target_selector=manual_target_selector,
+                    mandatory=False,
                 ),
             ),
             ContractText(

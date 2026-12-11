@@ -1,6 +1,12 @@
 import unittest
 
-from injector_common.scope import in_scope, is_ip, normalize_name, parse_domains
+from injector_common.scope import (
+    in_scope,
+    is_ip,
+    normalize_name,
+    parse_domains,
+    seed_domains,
+)
 
 
 class TestScope(unittest.TestCase):
@@ -32,6 +38,32 @@ class TestScope(unittest.TestCase):
         self.assertTrue(is_ip("1.2.3.4"))
         self.assertTrue(is_ip("[2001:db8::1]"))
         self.assertFalse(is_ip("example.com"))
+
+    def test_seed_domains_skip_ips_names_that_are_not_domains_and_bare_assets(self):
+        self.assertEqual(
+            seed_domains(
+                "Example.com, 10.0.0.1 WIN-SRV01,example.com",
+                [
+                    ("web", "WWW.Example.com."),
+                    ("dc", None),
+                    ("printer", "10.0.0.9"),
+                    ("api", "example.com"),
+                ],
+            ),
+            (
+                ["example.com", "www.example.com"],
+                [
+                    "10.0.0.1 (IP address)",
+                    "WIN-SRV01 (not a domain name)",
+                    "asset dc (no host name)",
+                    "10.0.0.9 (IP address)",
+                ],
+            ),
+        )
+        self.assertEqual(
+            seed_domains(["", "[2001:db8::1]"]), ([], ["[2001:db8::1] (IP address)"])
+        )
+        self.assertEqual(seed_domains(), ([], []))
 
 
 if __name__ == "__main__":

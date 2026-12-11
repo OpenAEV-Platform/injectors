@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import requests
 from censys_injector.assets import AssetLookup, asset_ids_by_ip, hostname_lookup
@@ -11,17 +11,22 @@ from censys_injector.contracts_censys import (
     CERT_SEARCH_CONTRACT,
     CREATE_OUT_OF_SCOPE_KEY,
     DOMAIN_DISCOVERY_CONTRACT,
-    DOMAIN_KEY,
     HOST_SEARCH_CONTRACT,
     ORGANIZATION_KEY,
 )
-from censys_injector.discovery import build_query, discover, host_names, ports_scan
+from censys_injector.discovery import (
+    build_query,
+    discover,
+    host_names,
+    ports_scan,
+    seed_domains,
+)
 from censys_injector.tls_posture import assess
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 
 from injector_common.data_helpers import DataHelpers
 from injector_common.dump_config import intercept_dump_argument
-from injector_common.scope import in_scope, parse_domains
+from injector_common.scope import in_scope
 
 ICON_PATH = "censys_injector/img/icon-censys.png"
 
@@ -66,12 +71,36 @@ def run_host_search(
 
 
 def run_domain_discovery(
-    client: CensysClient, content: Dict, lookup: Optional[AssetLookup] = None
+    client: CensysClient,
+    content: Dict,
+    lookup: Optional[AssetLookup] = None,
+    assets: Optional[List[Dict]] = None,
+    logger=None,
 ) -> CensysResult:
     """Search the hosts of the seed domain(s), split them by scope and return
     the outputs. ``found_assets`` is sent only when Auto-Create assets is ticked,
-    as on Shodan Domain Discovery: the platform creates every asset it gets."""
-    domains = parse_domains(content.get(DOMAIN_KEY))
+    as on Shodan Domain Discovery: the platform creates every asset it gets.
+
+    The seed domains are the ``domain`` field, else the targets (the manual
+    ``targets`` field, or the host names of the targeted *assets*); IP
+    addresses among the targets are skipped, never searched as domains. The
+    scope guard uses the domains actually searched."""
+    domains, skipped = seed_domains(content, assets)
+    skipped_note = ""
+    if skipped:
+        skipped_note = (
+            f"; skipped target(s): {', '.join(skipped)} "
+            f"(a domain discovery searches domains only)"
+        )
+        if logger is not None:
+            logger.info(
+                "Censys domain discovery: targets skipped, a domain discovery "
+                f"searches domains only: {', '.join(skipped)}"
+            )
+    if not domains:
+        return CensysResult(
+            True, f"Censys domain discovery: no domain to search{skipped_note}", {}
+        )
     query = build_query(
         domains,
         content.get(ORGANIZATION_KEY),
@@ -100,6 +129,7 @@ def run_domain_discovery(
             message += " (out-of-scope hosts not created)"
     else:
         message += "; Auto-Create assets off, no asset created"
+    message += skipped_note
     scoped = [
         hit for hit in hits if any(in_scope(name, domains) for name in host_names(hit))
     ]
@@ -156,7 +186,11 @@ class OpenAEVCensys:
 
             if contract_id == DOMAIN_DISCOVERY_CONTRACT:
                 result = run_domain_discovery(
-                    self.client, content, hostname_lookup(self.helper, inject_id)
+                    self.client,
+                    content,
+                    hostname_lookup(self.helper, inject_id),
+                    assets=data.get("assets") or [],
+                    logger=self.helper.injector_logger,
                 )
             elif contract_id == HOST_SEARCH_CONTRACT:
                 result = run_host_search(

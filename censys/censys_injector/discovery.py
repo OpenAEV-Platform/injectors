@@ -12,11 +12,69 @@ confirm" so a dynamic asset group can keep them away from active checks.
 import ipaddress
 from typing import Dict, List, Optional, Tuple
 
-from injector_common.scope import in_scope, is_hostname, normalize_name
+from censys_injector.contracts_censys import DOMAIN_KEY
+
+from injector_common import scope
+from injector_common.constants import TARGET_SELECTOR_KEY, TARGETS_KEY
+from injector_common.contract_targets import (
+    ASSET_GROUPS_SELECTOR,
+    ASSETS_SELECTOR,
+    MANUAL_SELECTOR,
+)
+from injector_common.scope import (
+    in_scope,
+    is_hostname,
+    is_ip,
+    normalize_name,
+    parse_domains,
+)
+from injector_common.targets import Targets
 
 SOURCE_TAG = "source:censys.io"
 IN_SCOPE_TAG = "pqc-scope:in-scope"
 TO_CONFIRM_TAG = "pqc-scope:to-confirm"
+
+
+def seed_domains(
+    content: Dict, assets: Optional[List[Dict]] = None
+) -> Tuple[List[str], List[str]]:
+    """The seed domains of a domain discovery and the targets skipped.
+
+    The ``domain`` field wins when it is set, whatever the target selector, so
+    an inject saved before the selector existed runs as before. Else the seeds
+    are the targets: the domains of the manual ``targets`` field (what a
+    chained scenario fills from its scope), or the host names of the targeted
+    assets. An IP address is skipped, never searched as a domain; so is a
+    target that is not a domain name and an asset without a host name.
+
+    Raises ValueError on a ``domain`` that is not a domain name, and when no
+    field gives any value."""
+    domains = parse_domains(content.get(DOMAIN_KEY), required=False)
+    if domains:
+        return domains, []
+
+    selector = Targets.selector_value(content.get(TARGET_SELECTOR_KEY))
+    if selector in (ASSETS_SELECTOR, ASSET_GROUPS_SELECTOR):
+        domains, skipped = scope.seed_domains(
+            assets=(
+                (
+                    asset.get("asset_name") or asset.get("asset_id") or "unknown",
+                    asset.get("asset_hostname"),
+                )
+                for asset in assets or []
+            )
+        )
+    elif not selector or selector == MANUAL_SELECTOR:
+        domains, skipped = scope.seed_domains(content.get(TARGETS_KEY))
+    else:
+        skipped = []
+
+    if not domains and not skipped:
+        raise ValueError(
+            "A seed domain is required: set the seed domain field, or give "
+            "domains as the targets (in a chained scenario, the scenario scope)"
+        )
+    return domains, skipped
 
 
 def build_query(
@@ -47,14 +105,6 @@ def build_query(
             f'services.tls.certificates.leaf_data.subject.organization: "{org}"'
         )
     return " or ".join(clauses)
-
-
-def _is_ip(value: Optional[str]) -> bool:
-    try:
-        ipaddress.ip_address(value or "")
-        return True
-    except ValueError:
-        return False
 
 
 def _leaf_data(service: Dict) -> Dict:
@@ -93,7 +143,7 @@ def host_names(hit: Dict) -> List[str]:
         name = normalize_name(candidate)
         # A certificate common name can be any string ('red_server'); the
         # platform rejects such a hostname, and the whole callback with it.
-        if is_hostname(name) and not _is_ip(name) and name not in names:
+        if is_hostname(name) and not is_ip(name) and name not in names:
             names.append(name)
     return names
 
@@ -215,7 +265,7 @@ def discover(
 
     for hit in hits:
         ip = hit.get("ip")
-        if not _is_ip(ip):
+        if not is_ip(ip):
             continue
         names = host_names(hit)
         scoped = [n for n in names if in_scope(n, domains)]
@@ -302,7 +352,7 @@ def ports_scan(
     # service as a fresh detection at the inject time (openaev #10399).
     for record in records:
         ip = record.get("ip")
-        if not _is_ip(ip):
+        if not is_ip(ip):
             continue
         for service in record.get("services") or []:
             port = _port(service.get("port"))

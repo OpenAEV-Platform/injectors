@@ -10,10 +10,13 @@ from pyoaev.contracts.contract_config import (
     ContractText,
     Expectation,
     ExpectationType,
+    PrimitiveType,
     SupportedLanguage,
     prepare_contracts,
 )
 from pyoaev.security_domain.types import SecurityDomains
+
+from injector_common.contract_targets import scenario_target_fields
 
 TYPE = "openaev_censys"
 
@@ -145,13 +148,27 @@ class CensysContracts:
 
     @staticmethod
     def domain_discovery_fields(expectations) -> list:
-        """Seed domain, organization and the two asset options. Both options are
-        off by default: a discovery creates nothing unless asked, and never an
-        out-of-scope asset unless that second box is ticked too."""
+        """Seed domain, target selector, organization and the two asset options.
+
+        The seed domain(s) are the ``domain`` field when it is set, else the
+        targets: the domains of the standard manual ``targets`` field, or the
+        host names of the targeted assets. A chained scenario fills ``targets``
+        (or switches to assets) from its scope, so the seed domain can be set
+        once, in the scope. The selector is not mandatory and defaults to
+        manual: an inject saved before it existed (``domain`` only) stays ready
+        and runs as before.
+
+        Both asset options are off by default: a discovery creates nothing
+        unless asked, and never an out-of-scope asset unless that second box is
+        ticked too."""
         domain = ContractText(
             key=DOMAIN_KEY,
-            label="Seed domain(s), comma-separated (e.g. example.com)",
-            mandatory=True,
+            label=(
+                "Seed domain(s), comma-separated, e.g. example.com (empty: "
+                "the domains of the targets)"
+            ),
+            mandatory=False,
+            argumentType=PrimitiveType.Domain,
         )
         organization = ContractText(
             key=ORGANIZATION_KEY,
@@ -173,7 +190,23 @@ class CensysContracts:
             defaultValue=False,
             mandatory=False,
         )
-        return [domain, organization, auto_create, create_out_of_scope, expectations]
+        return [
+            domain,
+            *scenario_target_fields(
+                assets_label="Targeted assets (their host names are the seed domains)",
+                asset_groups_label=(
+                    "Targeted asset groups (their host names are the seed domains)"
+                ),
+                manual_label=(
+                    "Domains, comma-separated (empty: taken from the targets the "
+                    "scenario gives; IP addresses are ignored)"
+                ),
+            ),
+            organization,
+            auto_create,
+            create_out_of_scope,
+            expectations,
+        ]
 
     @staticmethod
     def ports_scan_output(labels) -> ContractOutputElement:

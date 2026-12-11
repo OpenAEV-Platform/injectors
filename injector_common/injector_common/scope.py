@@ -6,7 +6,7 @@ active checks (which never touch a host outside the scope they were given).
 
 import ipaddress
 import re
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 _DOMAIN_RE = re.compile(
     r"^(?=.{1,253}$)([a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
@@ -45,16 +45,19 @@ def is_ip(value: Optional[str]) -> bool:
         return False
 
 
+def _split(value) -> List[str]:
+    """The parts of a list, or of a comma- or space-separated string."""
+    if isinstance(value, list):
+        return value
+    return re.split(r"[,\s]+", value or "")
+
+
 def parse_domains(value, required: bool = True) -> List[str]:
     """Comma- or space-separated domains, validated and de-duplicated.
     Raises ValueError on a value that is not a domain name, and on an empty
     value when ``required``."""
-    if isinstance(value, list):
-        parts = value
-    else:
-        parts = re.split(r"[,\s]+", value or "")
     domains: List[str] = []
-    for part in parts:
+    for part in _split(value):
         domain = normalize_name(part)
         if not domain:
             continue
@@ -74,3 +77,40 @@ def in_scope(name: Optional[str], domains: Iterable[str]) -> bool:
     if not name or is_ip(name):
         return False
     return any(name == d or name.endswith("." + d) for d in domains)
+
+
+def seed_domains(
+    values=None, assets: Iterable[Tuple[str, Optional[str]]] = ()
+) -> Tuple[List[str], List[str]]:
+    """The seed domains of a domain discovery, and the targets skipped with
+    their reason.
+
+    ``values`` are manual targets (a list, or a comma- or space-separated
+    string), ``assets`` the targeted assets as ``(label, hostname)`` pairs. An
+    IP address, a name that is not a domain and an asset without a host name
+    are skipped, never searched."""
+    domains: List[str] = []
+    skipped: List[str] = []
+
+    def add(value: str) -> None:
+        if is_ip(value):
+            skipped.append(f"{value} (IP address)")
+            return
+        try:
+            found = parse_domains(value, required=False)
+        except ValueError:
+            skipped.append(f"{value} (not a domain name)")
+            return
+        domains.extend(d for d in found if d not in domains)
+
+    for value in _split(values):
+        value = value.strip() if isinstance(value, str) else ""
+        if value:
+            add(value)
+    for label, hostname in assets:
+        name = normalize_name(hostname)
+        if name:
+            add(name)
+        else:
+            skipped.append(f"asset {label} (no host name)")
+    return domains, skipped
