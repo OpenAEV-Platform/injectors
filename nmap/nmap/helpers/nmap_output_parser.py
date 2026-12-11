@@ -1,9 +1,6 @@
 import re
 from typing import Dict, Iterable, List, Optional, Set
 
-from lxml import objectify
-from pyoaev.signatures.types import ExecutionStatus
-
 from injector_common.outcomes import (
     HOST_DOWN,
     HOST_UP,
@@ -19,6 +16,8 @@ from injector_common.targets import (
     TargetResolution,
     Targets,
 )
+from lxml import objectify
+from pyoaev.signatures.types import ExecutionStatus
 
 # Why a target got no result when nmap was terminated at its scan time limit.
 TIME_LIMIT_REASON = "scan time limit reached"
@@ -48,6 +47,12 @@ _ICMP_REJECT_REASONS = {
 
 SERVICE_PROBED = "probed"
 SERVICE_GUESSED = "guessed"
+
+# A UDP port that never replied is open|filtered: nmap cannot tell an open service that
+# ignored the probe from a firewall that dropped it. It is reported, with its state and
+# reason, so the operator sees the port was not refused (a closed UDP port is one that
+# answered with an ICMP port unreachable). TCP ports keep the open-only rule.
+_REPORTED_PORT_STATES = {"tcp": {"open"}, "udp": {"open", "open|filtered"}}
 
 
 class NmapOutputParser:
@@ -86,6 +91,24 @@ class NmapOutputParser:
         for key in ("product", "version", "extrainfo"):
             if service.get(key):
                 result[f"service_{key}"] = service.get(key)
+        return result
+
+    @staticmethod
+    def protocol_details(portid: int, protocol: str, state, details: dict) -> dict:
+        """The service details of a port scanned over another protocol than TCP
+        (UDP): the label names the protocol and the state, so a finding reads
+        "host:111 (rpcbind, guessed from port, udp open|filtered)" and is never taken
+        for the TCP port of the same number. The entry also carries the protocol,
+        the port with its protocol ("111/udp"), the state and nmap's reason
+        (udp-response, no-response)."""
+        port_state = state.get("state")
+        result = dict(details)
+        result["service"] = f"{details['service']}, {protocol} {port_state}"
+        result["protocol"] = protocol
+        result["port_protocol"] = f"{portid}/{protocol}"
+        result["state"] = port_state
+        if state.get("reason"):
+            result["reason"] = state.get("reason")
         return result
 
     @staticmethod
@@ -313,12 +336,20 @@ class NmapOutputParser:
             port_nodes = [] if ports is None else ports.iterchildren(tag="port")
             for port in port_nodes:
                 state = port.find("state")
-                if state is None or state.get("state") != "open":
+                protocol = (port.get("protocol") or "tcp").lower()
+                if state is None or state.get("state") not in _REPORTED_PORT_STATES.get(
+                    protocol, {"open"}
+                ):
                     continue
                 portid = int(port.get("portid"))
                 ports_results.append(portid)
-                host_open_ports += 1
+                if state.get("state") == "open":
+                    host_open_ports += 1
                 service_details = NmapOutputParser.service_details(port)
+                if protocol != "tcp":
+                    service_details = NmapOutputParser.protocol_details(
+                        portid, protocol, state, service_details
+                    )
 
                 if selector_is_asset:
                     owners = [m for m in matches if m.asset_id] or [None]

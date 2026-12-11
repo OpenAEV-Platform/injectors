@@ -146,6 +146,8 @@ completes.
 | Nmap - TCP Connect Scan | TCP connect scan | `nmap -Pn -sT -oX - <targets>` |
 | Nmap - FIN Scan       | TCP FIN scan     | `nmap -Pn -sF -oX - <targets>` |
 | Nmap - SYN Scan with service/version detection | TCP SYN scan plus service/version detection | `nmap -Pn -sS -sV -oX - <targets>` |
+| Nmap - UDP Scan       | UDP scan         | `nmap -Pn -sU --max-retries 1 --top-ports 100 -oX - <targets>` |
+| Nmap - UDP Scan with service/version detection | UDP scan plus service/version detection | `nmap -Pn -sU -sV --max-retries 1 --top-ports 100 -oX - <targets>` |
 
 `-Pn` skips host discovery (treat all hosts as online). Nmap output is produced as XML (`-oX -`) and converted to JSON before being parsed into open ports and services.
 
@@ -163,6 +165,29 @@ service was identified:
 A port version detection could not identify keeps its port-table name, marked `guessed`. The keys used for chaining
 (`asset_id`, `host`, `port`, `service`) are unchanged. Version detection sends probes to every open port: it is slower
 and noisier than the plain scans, which is why it is a contract of its own.
+
+### UDP scans
+
+The UDP contracts check a UDP service (rpcbind 111, SNMP 161, NTP 123, DNS 53, IKE 500) over UDP, instead of inferring
+it from the TCP port of the same number. Like the SYN scan they need raw sockets (root or `CAP_NET_RAW`), which the
+image already has (the container runs as root).
+
+nmap waits for every silent UDP port and retries it, so a UDP scan is bounded by default: when the inject names neither
+ports nor top ports it scans the 100 most common UDP ports, and `--max-retries` is at most 1 (a lower
+`NMAP_DEFAULT_MAX_RETRIES` is kept); the host timeout and the scan time limit apply as for the TCP contracts. An explicit
+value on the inject wins. A port list accepts the `U:` prefix (`U:111,U:161`).
+
+With `--reason`, each UDP port result says why nmap gave it its state:
+
+| State | Reason | Meaning | Reported |
+|-------|--------|---------|----------|
+| `open` | `udp-response` | The service answered | Yes, counted as an open port |
+| `open\|filtered` | `no-response` | No reply: an open service that ignored the probe, or a firewall that dropped it | Yes, not counted as open |
+| `closed` | `port-unreach` | ICMP port unreachable: nothing listens | No |
+
+Each UDP `scan_results` entry carries `protocol` (`udp`), `port_protocol` (`111/udp`), `state` and `reason`, and its
+`service` names the protocol and the state (`rpcbind, guessed from port, udp open|filtered`), so a finding is never
+taken for the TCP port of the same number. The TCP contracts are unchanged.
 
 ## Target selection
 

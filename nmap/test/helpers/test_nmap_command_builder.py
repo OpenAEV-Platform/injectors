@@ -60,6 +60,35 @@ class TestNmapCommandBuilder(unittest.TestCase):
             args = module.NmapCommandBuilder.build_args(contract_id, ["10.0.0.5"])
             self.assertNotIn("-sV", args)
 
+    def test_tcp_contracts_unchanged_by_udp_bounds(self):
+        """The UDP bounds never reach a TCP contract: same command as before."""
+        defaults = {"host_timeout_seconds": 300, "max_retries": 2}
+        for contract_id, scan in (
+            (module.TCP_SYN_SCAN_CONTRACT, ["-sS"]),
+            (module.TCP_CONNECT_SCAN_CONTRACT, ["-sT"]),
+            (module.FIN_SCAN_CONTRACT, ["-sF"]),
+            (module.TCP_SYN_VERSION_SCAN_CONTRACT, ["-sS", "-sV"]),
+        ):
+            with self.subTest(contract_id=contract_id):
+                args = module.NmapCommandBuilder.build_args(
+                    contract_id, ["10.0.0.5"], {}, defaults=defaults
+                )
+                self.assertEqual(
+                    args,
+                    [
+                        "nmap",
+                        "-Pn",
+                        *scan,
+                        "--max-retries",
+                        "2",
+                        "--host-timeout",
+                        "300s",
+                        *TAIL,
+                        "10.0.0.5",
+                    ],
+                )
+                self.assertNotIn("-sU", args)
+
     def test_build_args_other(self):
         contract_id = sentinel.contract_id
         targets = [sentinel.target]
@@ -70,6 +99,68 @@ class TestNmapCommandBuilder(unittest.TestCase):
             args,
             ["nmap", "-Pn", *TAIL, sentinel.target],
         )
+
+
+class TestNmapUdpScan(unittest.TestCase):
+    DEFAULTS = {"host_timeout_seconds": 300, "max_retries": 2}
+
+    def build(self, contract_id=None, defaults=DEFAULTS, **options):
+        return module.NmapCommandBuilder.build_args(
+            contract_id or module.UDP_SCAN_CONTRACT,
+            ["10.0.0.5"],
+            options,
+            defaults=defaults,
+        )
+
+    def test_udp_scan_is_bounded_by_default(self):
+        self.assertEqual(
+            self.build(),
+            [
+                "nmap",
+                "-Pn",
+                "-sU",
+                "--max-retries",
+                "1",
+                "--host-timeout",
+                "300s",
+                "--top-ports",
+                "100",
+                *TAIL,
+                "10.0.0.5",
+            ],
+        )
+
+    def test_udp_version_scan(self):
+        args = self.build(module.UDP_VERSION_SCAN_CONTRACT)
+        self.assertEqual(args[:5], ["nmap", "-Pn", "-sU", "-sV", "--max-retries"])
+        self.assertIn("--reason", args)
+        self.assertEqual(args[args.index("--top-ports") + 1], "100")
+
+    def test_udp_port_list_takes_the_u_prefix(self):
+        args = self.build(ports="U:111,U:161,53")
+        self.assertEqual(args[args.index("-p") + 1], "U:111,U:161,53")
+        self.assertNotIn("--top-ports", args)
+
+    def test_explicit_values_win_over_udp_bounds(self):
+        args = self.build(top_ports="20", max_retries="3")
+        self.assertEqual(args[args.index("--top-ports") + 1], "20")
+        self.assertEqual(args[args.index("--max-retries") + 1], "3")
+
+    def test_zero_deployment_retries_get_the_udp_bound(self):
+        args = self.build(defaults={"max_retries": 0})
+        # A deployment default of 0 means "no default": the UDP bound applies.
+        self.assertEqual(args[args.index("--max-retries") + 1], "1")
+
+    def test_udp_bounds_apply_without_deployment_defaults(self):
+        args = self.build(defaults=None)
+        self.assertEqual(args[args.index("--max-retries") + 1], "1")
+        self.assertEqual(args[args.index("--top-ports") + 1], "100")
+        self.assertNotIn("--host-timeout", args)
+
+    def test_reason_is_always_requested(self):
+        for contract_id in module.UDP_CONTRACTS:
+            with self.subTest(contract_id=contract_id):
+                self.assertIn("--reason", self.build(contract_id))
 
 
 class TestNmapTuningOptions(unittest.TestCase):
