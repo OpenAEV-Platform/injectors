@@ -9,6 +9,7 @@ When reviewing code, focus on:
 - Look for SQL injection and XSS vulnerabilities
 - Verify proper input validation and sanitization
 - Review authentication and authorization logic
+- Flag any platform read made with the integration token on behalf of a user (asset search, lookups by name or id): the token sees every marking, so the call must go through an endpoint that applies the access of the person who launched the inject, or the code must explain why it does not need to
 
 ## Performance Red Flags
 - Identify N+1 database query problems
