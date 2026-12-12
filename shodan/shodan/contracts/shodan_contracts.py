@@ -50,6 +50,12 @@ class ShodanContractId(StrEnum):
     IP_ENUMERATION = "dc6b8b73-09dd-4388-b7cc-108bf16d26cd"
 
 
+CONTRACTS_WITHOUT_CVE_OUTPUT = {
+    ShodanContractId.CLOUD_PROVIDER_ASSET_DISCOVERY,
+    ShodanContractId.DOMAIN_DISCOVERY,
+}
+
+
 @dataclass
 class FieldDefinition:
     name: str
@@ -221,7 +227,9 @@ class ShodanContracts:
             availableExpectations=expectation_items,
         )
 
-    def _base_fields(self, selector_default_value: str) -> list[ContractElement]:
+    def _base_fields(
+        self, selector_default_value: str, with_expectations: bool
+    ) -> list[ContractElement]:
 
         # Build Target Selector (Assets, Asset Groups, Manual)
         target_selector = self._build_target_selector(selector_default_value)
@@ -234,17 +242,18 @@ class ShodanContracts:
         # Build Checkbox Auto-Create Assets
         checkbox_auto_create_assets = self._build_auto_create_assets_checkbox()
 
-        # Build expectations
-        expectations = self._build_expectations()
-
-        return [
+        fields = [
             target_selector,
             target_assets,
             target_asset_groups,
             target_assets_property,
             checkbox_auto_create_assets,
-            expectations,
         ]
+        # Only a CVE output answers the vulnerability expectation: a contract without one would
+        # leave it pending until it expires, and its chained step with it.
+        if with_expectations:
+            fields.append(self._build_expectations())
+        return fields
 
     # -- OUTPUTS --
     @staticmethod
@@ -271,12 +280,15 @@ class ShodanContracts:
             | IPEnumeration
         ),
         contract_selector_default: str,
+        with_expectations: bool = True,
     ) -> Contract:
         return contract_cls.contract(
             contract_id=contract_id,
             contract_config=self._base_contract_config(),
             contract_with_specific_fields=contract_cls.contract_with_specific_fields(
-                base_fields=self._base_fields(contract_selector_default),
+                base_fields=self._base_fields(
+                    contract_selector_default, with_expectations
+                ),
                 source_selector_key=InjectorKey.TARGET_SELECTOR_KEY,
                 target_selector_field=TargetSelectorField,
             ),
@@ -312,7 +324,12 @@ class ShodanContracts:
         ]
 
         contracts = [
-            self._build_contract(contract_id, contract_cls, contract_selector_default)
+            self._build_contract(
+                contract_id,
+                contract_cls,
+                contract_selector_default,
+                contract_id not in CONTRACTS_WITHOUT_CVE_OUTPUT,
+            )
             for contract_id, contract_cls, contract_selector_default in shodan_contract_definitions
         ]
 
