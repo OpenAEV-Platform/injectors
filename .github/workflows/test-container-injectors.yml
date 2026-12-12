@@ -68,7 +68,7 @@ jobs:
           fi
           echo "override=${sha}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/build-push-action@v4
+      - uses: docker/build-push-action@v7
         if: ${{ hashFiles(format('{0}/Dockerfile', matrix.injector)) != '' }}
         with:
           build-contexts: "injector_common=./injector_common"
