@@ -9,7 +9,7 @@ pyoaev = ">=3.261126.0"
 [tool.poetry.group.dev.dependencies]
 black = "^26.3.0"
 flake8 = "^7.3.0"
-isort = "^8.0.1"
+isort = "^9.0.0"
 mypy = "^1.17.1"
 pip-audit = "^2.9.0"
 pre-commit = "^4.6.0"
