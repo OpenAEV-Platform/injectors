@@ -22,7 +22,7 @@ pyoaev = "3.261210.0"
 pydantic = "^2.13.3"
 pydantic-settings = "^2.15.0"
 PyYAML = "^6.0.2"
-rich = "14.2.0"
+rich = "15.0.0"
 
 [tool.poetry.dependencies.injector_common]
 path = "../injector_common"
