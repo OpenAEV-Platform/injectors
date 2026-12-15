@@ -44,24 +44,9 @@ _ALLOWED_ISSUE_LOCATIONS = frozenset(
         "provider",
         "credential_reference",
         "aws",
-        "aws_access_key_id",
-        "aws_secret_access_key",
-        "aws_account_id",
-        "aws_region",
-        "aws_endpoint_url",
-        "aws_session_token",
         "azure",
-        "azure_tenant_id",
-        "azure_client_id",
-        "azure_client_secret",
-        "azure_subscription_id",
-        "azure_provider",
         "gcp",
-        "gcp_service_account_json",
-        "gcp_project_id",
         "kubernetes",
-        "kubernetes_kubeconfig",
-        "kubernetes_context",
     }
 )
 _ALLOWED_ISSUE_TYPES = frozenset(
@@ -291,7 +276,7 @@ _CREDENTIAL_SUMMARY_BY_FAILURE_KIND = {
     },
     "credential_account_mismatch": (
         "The credential {reference} reaches AWS account {credential_account}, not "
-        "the AWS account {expected_account} set on this inject."
+        "the AWS account {expected_account} set on the credential."
     ),
     "credential_scope_missing": "The credential {reference} has no {fields}.",
 }
@@ -301,8 +286,8 @@ _CREDENTIAL_GUIDANCE_BY_FAILURE_KIND = {
         for code in CredentialErrorCode
     },
     "credential_account_mismatch": (
-        "Select a credential of that account, or correct the AWS account ID on the "
-        "inject, then run it again."
+        "Correct the AWS account ID or the role ARN of the credential, then run it "
+        "again."
     ),
     "credential_scope_missing": "Set it on the credential, then run it again.",
 }
@@ -311,21 +296,10 @@ _CREDENTIAL_REFERENCE_SENTINEL = "unknown reference"
 _ISSUE_FIELD_LABELS = {
     "provider": "Provider",
     "credential_reference": "Credential",
-    "aws_access_key_id": "AWS access key ID",
-    "aws_secret_access_key": "AWS secret access key",
-    "aws_account_id": "AWS account ID",
+    # The scope fields a credential may lack, named in its failure summary.
     "aws_region": "AWS region",
-    "aws_endpoint_url": "AWS endpoint URL",
-    "aws_session_token": "AWS session token",
-    "azure_tenant_id": "Azure tenant ID",
-    "azure_client_id": "Azure client ID",
-    "azure_client_secret": "Azure client secret",
     "azure_subscription_id": "Azure subscription ID",
-    "azure_provider": "Azure provider",
-    "gcp_service_account_json": "GCP service account JSON",
     "gcp_project_id": "GCP project ID",
-    "kubernetes_kubeconfig": "Kubernetes kubeconfig",
-    "kubernetes_context": "Kubernetes context",
 }
 _ISSUE_TYPE_PHRASES = {
     "extra_forbidden": "is not accepted.",

@@ -15,12 +15,12 @@ from prowler._core.cli_engine import (
 from prowler._core.cli_engine.contracts import EnvironmentValue
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import (
-    AWS_PROVIDER_INPUTS,
-    AZURE_PROVIDER_INPUTS,
-    GCP_PROVIDER_INPUTS,
-    KUBERNETES_PROVIDER_INPUTS,
+    AwsProviderInput,
+    AzureProviderInput,
     CredentialReferenceProviderInput,
+    GcpProviderInput,
     ImmutableProviderInput,
+    KubernetesProviderInput,
     ProviderInput,
 )
 
@@ -117,23 +117,21 @@ def _safe_log(level: int, message: str, **metadata: object) -> None:
         return
 
 
-_COMPLIANCE_PROVIDER_TYPES: dict[
-    ComplianceSelector, tuple[type[ImmutableProviderInput], ...]
-] = {
-    "cis_3.0_aws": AWS_PROVIDER_INPUTS,
-    "cis_3.0_azure": AZURE_PROVIDER_INPUTS,
-    "cis_3.0_gcp": GCP_PROVIDER_INPUTS,
-    "cis_1.12_kubernetes": KUBERNETES_PROVIDER_INPUTS,
-    "nis2_aws": AWS_PROVIDER_INPUTS,
-    "nis2_azure": AZURE_PROVIDER_INPUTS,
-    "nis2_gcp": GCP_PROVIDER_INPUTS,
-    "iso27001_2022_aws": AWS_PROVIDER_INPUTS,
-    "iso27001_2022_azure": AZURE_PROVIDER_INPUTS,
-    "iso27001_2022_gcp": GCP_PROVIDER_INPUTS,
-    "iso27001_2022_kubernetes": KUBERNETES_PROVIDER_INPUTS,
-    "mitre_attack_aws": AWS_PROVIDER_INPUTS,
-    "mitre_attack_azure": AZURE_PROVIDER_INPUTS,
-    "mitre_attack_gcp": GCP_PROVIDER_INPUTS,
+_COMPLIANCE_PROVIDER_TYPES: dict[ComplianceSelector, type[ImmutableProviderInput]] = {
+    "cis_3.0_aws": AwsProviderInput,
+    "cis_3.0_azure": AzureProviderInput,
+    "cis_3.0_gcp": GcpProviderInput,
+    "cis_1.12_kubernetes": KubernetesProviderInput,
+    "nis2_aws": AwsProviderInput,
+    "nis2_azure": AzureProviderInput,
+    "nis2_gcp": GcpProviderInput,
+    "iso27001_2022_aws": AwsProviderInput,
+    "iso27001_2022_azure": AzureProviderInput,
+    "iso27001_2022_gcp": GcpProviderInput,
+    "iso27001_2022_kubernetes": KubernetesProviderInput,
+    "mitre_attack_aws": AwsProviderInput,
+    "mitre_attack_azure": AzureProviderInput,
+    "mitre_attack_gcp": GcpProviderInput,
 }
 
 
@@ -211,20 +209,20 @@ class ProwlerClient:
             ):
                 raise ValueError("unsupported service selector")
             if service_selector in ("s3", "ec2") and not isinstance(
-                provider, AWS_PROVIDER_INPUTS
+                provider, AwsProviderInput
             ):
                 raise ValueError("AWS service selector requires an AWS provider")
             if service_selector == "storage" and not isinstance(
-                provider, AZURE_PROVIDER_INPUTS
+                provider, AzureProviderInput
             ):
                 raise ValueError("Azure service selector requires an Azure provider")
             if service_selector == "compute" and not isinstance(
-                provider, GCP_PROVIDER_INPUTS
+                provider, GcpProviderInput
             ):
                 raise ValueError("GCP service selector requires a GCP provider")
             if service_selector == "iam" and not isinstance(
                 provider,
-                AWS_PROVIDER_INPUTS + AZURE_PROVIDER_INPUTS + GCP_PROVIDER_INPUTS,
+                (AwsProviderInput, AzureProviderInput, GcpProviderInput),
             ):
                 raise ValueError(
                     "IAM service selector requires an AWS, Azure, or GCP provider"

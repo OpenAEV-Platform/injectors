@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import get_args
 
+from tests.support import ATTACHMENT
+
 from prowler._core.prowler_client import (
     AwsServiceSelector,
     AzureServiceSelector,
@@ -65,13 +67,11 @@ def test_choices_maps_cover_exactly_the_derived_values() -> None:
         assert all(COMPLIANCE_SELECT_CHOICES[provider][v] for v in values)
 
 
-def test_single_derivation_site_feeds_form_and_parse(
-    provider_forms: dict[str, dict[str, str]],
-) -> None:
+def test_single_derivation_site_feeds_form_and_parse() -> None:
     """Assert one derivation site feeds both the form and the parse."""
     for route, provider, key, values_by_provider in _SELECT_ROUTES:
         contract = DEFAULT_PROWLER_CONTRACTS.resolve(str(stable_contract_id(route)))
         offered = list(contract.build_provider_fields()[-1].choices)
         assert offered == list(values_by_provider[provider])
         for value in values_by_provider[provider]:
-            contract.parse_input({**provider_forms[provider], key: [value]})
+            contract.parse_input({key: [value]}, credential_attachment=ATTACHMENT)

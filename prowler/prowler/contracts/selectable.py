@@ -15,9 +15,9 @@ from prowler._core.prowler_client import (
 )
 from prowler.models.configs.config_loader import ProwlerConfig
 from prowler.models.provider_inputs import (
-    AWS_PROVIDER_INPUTS,
-    AZURE_PROVIDER_INPUTS,
-    GCP_PROVIDER_INPUTS,
+    AwsProviderInput,
+    AzureProviderInput,
+    GcpProviderInput,
     ProviderInput,
 )
 
@@ -139,7 +139,7 @@ class SelectableProwlerContract(SelectionScopedContract):
         self,
         raw_input: Mapping[str, object],
         *,
-        credential_attachment: CredentialAttachment | None = None,
+        credential_attachment: CredentialAttachment | None,
     ) -> ProviderInput:
         """Validate the closed single select before the strict provider model."""
         # Clear this thread's selection before any rejection path can run,
@@ -226,7 +226,7 @@ class AwsSelectServiceContract(SelectableServiceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed AWS service selection once through the seam."""
-        if not isinstance(provider, AWS_PROVIDER_INPUTS):
+        if not isinstance(provider, AwsProviderInput):
             raise ValueError("AWS selectable service requires an AWS provider")
         return self._execute_service(
             config, provider, cast(ServiceSelector, self._require_selection())
@@ -248,7 +248,7 @@ class AwsSelectComplianceContract(SelectableComplianceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed AWS framework selection once through the seam."""
-        if not isinstance(provider, AWS_PROVIDER_INPUTS):
+        if not isinstance(provider, AwsProviderInput):
             raise ValueError("AWS selectable compliance requires an AWS provider")
         return self._execute_compliance(
             config, provider, cast(ComplianceSelector, self._require_selection())
@@ -270,7 +270,7 @@ class AzureSelectServiceContract(SelectableServiceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed Azure service selection once through the seam."""
-        if not isinstance(provider, AZURE_PROVIDER_INPUTS):
+        if not isinstance(provider, AzureProviderInput):
             raise ValueError("Azure selectable service requires an Azure provider")
         return self._execute_service(
             config, provider, cast(ServiceSelector, self._require_selection())
@@ -292,7 +292,7 @@ class AzureSelectComplianceContract(SelectableComplianceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed Azure framework selection once through the seam."""
-        if not isinstance(provider, AZURE_PROVIDER_INPUTS):
+        if not isinstance(provider, AzureProviderInput):
             raise ValueError("Azure selectable compliance requires an Azure provider")
         return self._execute_compliance(
             config, provider, cast(ComplianceSelector, self._require_selection())
@@ -314,7 +314,7 @@ class GcpSelectServiceContract(SelectableServiceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed GCP service selection once through the seam."""
-        if not isinstance(provider, GCP_PROVIDER_INPUTS):
+        if not isinstance(provider, GcpProviderInput):
             raise ValueError("GCP selectable service requires a GCP provider")
         return self._execute_service(
             config, provider, cast(ServiceSelector, self._require_selection())
@@ -336,7 +336,7 @@ class GcpSelectComplianceContract(SelectableComplianceContract):
         self, config: ProwlerConfig, provider: ProviderInput
     ) -> ContractExecutionOutcome:
         """Run exactly the parsed GCP framework selection once through the seam."""
-        if not isinstance(provider, GCP_PROVIDER_INPUTS):
+        if not isinstance(provider, GcpProviderInput):
             raise ValueError("GCP selectable compliance requires a GCP provider")
         return self._execute_compliance(
             config, provider, cast(ComplianceSelector, self._require_selection())

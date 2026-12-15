@@ -10,12 +10,12 @@ Feature: CHK.007 AWS base provider
     And it inherits the AWS fields and shared outputs
 
   Scenario: Invalid AWS input is rejected locally
-    Given missing credentials, a blank region, or a non-12-digit account ID
+    Given a credential or scope value submitted as a form field, or no credential reference
     When the AWS contract parses the form
     Then it rejects the request without authenticating or dispatching Prowler
 
   Scenario: Valid AWS input requests the complete provider scope
-    Given complete AWS credentials and target details
+    Given an AWS credential reference resolved to its region, account, and endpoint
     When the AWS contract executes
     Then the client is invoked exactly once
     And the command contains the AWS provider, region, and OCSF output arguments
@@ -28,14 +28,14 @@ Feature: CHK.007 AWS base provider
     And every retained finding preserves all 14 mapped fields
 
   Scenario: OpenAEV runtime success is completed end to end
-    Given a fake Prowler client and a valid AWS injection
+    Given a fake Prowler client and a valid AWS injection with a credential reference
     When the injector receives the message
-    Then reception occurs before one SUCCESS callback
+    Then reception and credential resolution occur before one SUCCESS callback
     And structured output and the Rich trace contain the same mapped findings
     And credentials and process internals are absent
 
   Scenario: OpenAEV runtime failure is safe
-    Given an invalid AWS injection containing secret canaries
+    Given an AWS injection without a credential reference
     When the injector receives the message
     Then no Prowler request is made
     And one ERROR callback contains no secret canary

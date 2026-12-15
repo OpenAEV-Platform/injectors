@@ -1,9 +1,11 @@
 """Local deterministic CHK.013 fixtures."""
 
+import base64
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tests.support import ATTACHMENT
 
 
 @dataclass(frozen=True)
@@ -58,13 +60,28 @@ class RecordingLogger:
         self.events.append(RecordedLog("warning", message))
 
 
+SERVICE_ACCOUNT_CANARY = "SERVICE-ACCOUNT-CANARY"
+PROJECT_ID = "PROJECT-CANARY"
+GCP_PAYLOAD: dict[str, Any] = {
+    "type": "GCP_SERVICE_ACCOUNT",
+    "value": {
+        "gcp_scope": "googleapis.com",
+        "gcp_project_id": PROJECT_ID,
+        "gcp_private_key_json": base64.b64encode(
+            f'{{"private_key": "{SERVICE_ACCOUNT_CANARY}"}}'.encode()
+        ).decode(),
+    },
+}
+ATTACHMENTS = {
+    "credential_references": [ATTACHMENT.reference],
+    "authorisation_code": ATTACHMENT.authorisation_code,
+}
+
+
 @pytest.fixture
 def gcp_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only GCP form input."""
-    return {
-        "gcp_service_account_json": "SERVICE-ACCOUNT-CANARY\nFORM-CANARY",
-        "gcp_project_id": "PROJECT-CANARY",
-    }
+    """Return the GCP form input: the credential picker is its only field."""
+    return {}
 
 
 @pytest.fixture

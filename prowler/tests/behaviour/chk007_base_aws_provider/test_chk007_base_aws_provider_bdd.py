@@ -11,6 +11,8 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from pyoaev.credential import parse_resolved_secret
+from tests.support import ATTACHMENT, AUTHORISATION_CODE, REFERENCE
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -43,6 +45,24 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
+
+_ATTACHMENTS = {
+    "credential_references": [REFERENCE],
+    "authorisation_code": AUTHORISATION_CODE,
+}
+# The credential carries everything the AWS form no longer asks for.
+_AWS_PAYLOAD = {
+    "type": "AWS_ACCESS_KEY",
+    "value": {
+        "aws_access_key_id": "CANARY-ACCESS-KEY",
+        "aws_secret_access_key": "CANARY-SECRET-KEY",
+        "aws_session_token": "CANARY-SESSION-TOKEN",
+        "aws_default_region": "eu-west-1",
+        "aws_account_id": "123456789012",
+        "aws_endpoint_url": "https://aws.internal.example:8443",
+    },
+}
 
 
 def _contract() -> Any:
@@ -134,12 +154,6 @@ def test_default_registration_identity_fields_and_outputs() -> None:
     assert content["external_id"] == "prowler:aws"
     assert tuple(field["key"] for field in content["fields"]) == (
         CREDENTIAL_REFERENCE_KEY,
-        "aws_access_key_id",
-        "aws_secret_access_key",
-        "aws_account_id",
-        "aws_region",
-        "aws_endpoint_url",
-        "aws_session_token",
     )
     assert tuple(output["field"] for output in content["outputs"]) == (
         "findings",
@@ -148,39 +162,43 @@ def test_default_registration_identity_fields_and_outputs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("field_name", "invalid_value"),
+    "field_name",
     (
-        ("aws_access_key_id", " "),
-        ("aws_secret_access_key", ""),
-        ("aws_session_token", "\t"),
-        ("aws_account_id", "12345678901"),
-        ("aws_account_id", "12345678901x"),
-        ("aws_region", " "),
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "aws_account_id",
+        "aws_region",
+        "aws_endpoint_url",
     ),
 )
-def test_invalid_input_is_rejected_before_dispatch(
-    aws_form: dict[str, object], field_name: str, invalid_value: str
+def test_credential_fields_are_rejected_before_dispatch(
+    aws_form: dict[str, object], field_name: str
 ) -> None:
-    """All credential and target validation remains local and pre-dispatch."""
+    """The credential and what it provides are never form values."""
     factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract()
     contract._client_factory = factory
-    raw = {**aws_form, field_name: invalid_value}
+    raw = {**aws_form, field_name: "12345678901x"}
 
     with pytest.raises(ValueError):
-        contract.parse_input(raw)
+        contract.parse_input(raw, credential_attachment=ATTACHMENT)
 
     assert factory.calls == []
 
 
-def test_aws_account_id_rejects_unicode_numerals(
+def test_input_without_a_credential_reference_is_rejected_before_dispatch(
     aws_form: dict[str, object],
 ) -> None:
-    """An AWS account ID must contain exactly 12 ASCII digits."""
+    """An AWS inject needs a credential reference to run at all."""
+    factory = _ClientFactory(CommandResult(specification=_specification()))
     contract = _contract()
+    contract._client_factory = factory
 
     with pytest.raises(ValueError):
-        contract.parse_input({**aws_form, "aws_account_id": "１２３４５６７８９０１２"})
+        contract.parse_input(aws_form, credential_attachment=None)
+
+    assert factory.calls == []
 
 
 def test_valid_request_invokes_client_once_without_narrowing(
@@ -198,7 +216,10 @@ def test_valid_request_invokes_client_once_without_narrowing(
     contract = _contract()
     contract._client_factory = factory
 
-    outcome = contract.execute(ProwlerConfig(), contract.parse_input(aws_form))
+    outcome = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(aws_form, credential_attachment=ATTACHMENT),
+    )
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2] == ()
@@ -235,29 +256,19 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _NoCredentialLeaseFactory:
-    calls: int = 0
-
-    def create(self, secret: Any, *, suffix: str) -> Any:
-        del secret, suffix
-        self.calls += 1
-        raise AssertionError("AWS must not create a temporary credential file")
-
-
 def test_fake_engine_proves_exact_aws_subprocess_arguments(
     aws_form: dict[str, object], ocsf_record_factory: Any
 ) -> None:
     """The real client composition emits exact non-shell full-scope argv."""
     engine = _Engine(json.dumps([ocsf_record_factory("argv")]).encode())
     engine_factory = _EngineFactory(engine)
-    leases = _NoCredentialLeaseFactory()
     contract = _contract()
-    contract._client_factory = ProwlerClientFactory(engine_factory, leases)
+    contract._client_factory = ProwlerClientFactory(engine_factory)
+    provider = contract.parse_input(
+        aws_form, credential_attachment=ATTACHMENT
+    ).with_resolved_secret(parse_resolved_secret(_AWS_PAYLOAD))
 
-    contract.execute(
-        ProwlerConfig(executable_path="/fake/prowler"), contract.parse_input(aws_form)
-    )
+    contract.execute(ProwlerConfig(executable_path="/fake/prowler"), provider)
 
     assert engine_factory.calls == 1
     assert len(engine.requests) == 1
@@ -282,14 +293,17 @@ def test_fake_engine_proves_exact_aws_subprocess_arguments(
         "-M",
         "json-ocsf",
     )
+    endpoint = SecretStr("https://aws.internal.example:8443")
     assert tuple(request.environment) == (
         ("AWS_ACCESS_KEY_ID", SecretStr("CANARY-ACCESS-KEY")),
+        ("AWS_DEFAULT_REGION", SecretStr("eu-west-1")),
+        ("AWS_ENDPOINT_URL", endpoint),
+        ("AWS_ENDPOINT_URL_STS", endpoint),
+        ("AWS_REGION", SecretStr("eu-west-1")),
         ("AWS_SECRET_ACCESS_KEY", SecretStr("CANARY-SECRET-KEY")),
         ("AWS_SESSION_TOKEN", SecretStr("CANARY-SESSION-TOKEN")),
-        ("AWS_ENDPOINT_URL", "https://aws.internal.example:8443"),
     )
     assert "-c" not in request.arguments
-    assert leases.calls == 0
 
 
 def test_mapping_filters_normalizes_and_preserves_all_fields_in_order(
@@ -313,8 +327,14 @@ def test_mapping_filters_normalizes_and_preserves_all_fields_in_order(
     contract = _contract()
     contract._client_factory = factory
 
-    first = contract.execute(ProwlerConfig(), contract.parse_input(aws_form)).findings
-    second = contract.execute(ProwlerConfig(), contract.parse_input(aws_form)).findings
+    first = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(aws_form, credential_attachment=ATTACHMENT),
+    ).findings
+    second = contract.execute(
+        ProwlerConfig(),
+        contract.parse_input(aws_form, credential_attachment=ATTACHMENT),
+    ).findings
 
     assert tuple(item.value for item in first) == ("first", "second")
     assert tuple(item.cloud_provider for item in first) == ("aws", "aws")
@@ -335,6 +355,12 @@ class _InjectApi:
     def execution_callback(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("callback", inject_id, data))
 
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        self.events.append(("resolution", inject_id, {"reference": reference}))
+        return _AWS_PAYLOAD
+
 
 class _Helper:
     def __init__(self) -> None:
@@ -343,13 +369,16 @@ class _Helper:
         self.injector_logger = RecordingLogger()
 
 
-def _message(identifier: str, content: dict[str, object]) -> dict[str, object]:
+def _message(
+    identifier: str, content: dict[str, object], *, attachments: object = _ATTACHMENTS
+) -> dict[str, object]:
     return {
         "injection": {
             "inject_id": "inject-chk007",
             "injector_contract_id": identifier,
             "inject_content": content,
-        }
+        },
+        "attachments": attachments,
     }
 
 
@@ -387,8 +416,12 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     injector.process_message(_message(identifier, aws_form))
 
     events = helper.api.inject.events
-    assert tuple(event[0] for event in events) == ("reception", "callback")
-    callback = events[1][2]
+    assert tuple(event[0] for event in events) == (
+        "reception",
+        "resolution",
+        "callback",
+    )
+    callback = events[2][2]
     assert callback["execution_status"] == "SUCCESS"
     structured = json.loads(callback["execution_output_structured"])
     assert len(structured["findings"]) == 1
@@ -408,6 +441,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -417,6 +451,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -437,23 +472,27 @@ def test_runtime_success_and_safe_error_are_end_to_end(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == "aws"
         assert event.metadata["provider"] == "aws"
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    assert validated["credential_reference"] == REFERENCE
+    for event in logs[4:]:
         assert event.metadata is not None
         assert event.metadata["aws_account_id"] == "123456789012"
         assert event.metadata["aws_region"] == "eu-west-1"
-        assert event.metadata["aws_session_token_present"] is True
+        assert event.metadata["credential_secret_type"] == "AWS_ACCESS_KEY"
         assert event.metadata["aws_endpoint_override_present"] is True
         assert event.metadata["aws_endpoint_origin"] == (
             "https://aws.internal.example:8443"
         )
-    success_metadata = logs[5].metadata
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 1
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 1
     assert success_metadata["raw_output_bytes"] == len(artifact)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -466,9 +505,7 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     invalid_injector = ProwlerInjector(
         _config(), invalid_helper, registry=DEFAULT_PROWLER_CONTRACTS
     )
-    invalid_injector.process_message(
-        _message(identifier, {**aws_form, "aws_account_id": "not-an-account"})
-    )
+    invalid_injector.process_message(_message(identifier, aws_form, attachments=None))
     invalid_callback = invalid_helper.api.inject.events[1][2]
     assert invalid_callback["execution_status"] == "ERROR"
     assert all(marker not in json.dumps(invalid_callback) for marker in canaries)
@@ -510,14 +547,9 @@ def test_runtime_success_and_safe_error_are_end_to_end(
     assert failure_metadata["stage"] == "input_validation"
     assert failure_metadata["failure_kind"] == "invalid_input"
     assert failure_metadata["failure_summary"] == "The assessment input was invalid."
-    assert failure_metadata["operator_guidance"] == (
-        "AWS account ID must contain exactly 12 ASCII digits."
-    )
+    assert failure_metadata["operator_guidance"] == "Credential is required."
     assert failure_metadata["issues"] == [
-        {
-            "location": ["aws", "aws_account_id"],
-            "type": "string_pattern_mismatch",
-        }
+        {"location": ["credential_reference"], "type": "missing"}
     ]
     assert invalid_logs[3].exc_info is False
     invalid_callback_metadata = invalid_logs[4].metadata

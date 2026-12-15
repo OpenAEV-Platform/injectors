@@ -8,8 +8,17 @@ from pathlib import Path
 from typing import Any, cast, get_args
 
 import pytest
-from pydantic import SecretStr
 from pyoaev.configuration import ConfigLoaderOAEV
+from tests.behaviour.compliance_support import (
+    ATTACHMENTS,
+    CANARIES,
+    PAYLOADS,
+    SAFE_CONTEXT,
+    TRACE_IDENTIFIERS,
+    TrackingLeaseFactory,
+    resolved_provider,
+)
+from tests.support import ATTACHMENT, parsed_input
 
 from prowler._core.cli_engine import (
     CommandResult,
@@ -27,7 +36,6 @@ from prowler.models.configs.config_loader import (
     ProwlerConfig,
 )
 from prowler.models.configs.injector_config_override import InjectorConfigOverride
-from prowler.models.provider_inputs import AwsProviderInput
 
 from .conftest import RecordingLogger
 
@@ -51,10 +59,6 @@ _CHK016_COMPLIANCE = (
     ("mitre/azure", "azure", "mitre_attack_azure"),
     ("mitre/gcp", "gcp", "mitre_attack_gcp"),
 )
-_TEMP_PATHS = {
-    "gcp": Path("/tmp/CANARY-GCP-CREDENTIAL.json"),  # noqa: S108
-    "kubernetes": Path("/tmp/CANARY-KUBE-CREDENTIAL.yaml"),  # noqa: S108
-}
 _ASSESSMENT_RECEIVED = "[PROWLER_INJECTOR] - Assessment received"
 _RECEPTION_ACKNOWLEDGED = "[PROWLER_INJECTOR] - Reception acknowledged"
 _CONTRACT_RESOLVED = "[PROWLER_INJECTOR] - Contract resolved"
@@ -63,6 +67,7 @@ _EXECUTION_STARTED = "[PROWLER_INJECTOR] - Assessment execution starting"
 _ASSESSMENT_SUCCEEDED = "[PROWLER_INJECTOR] - Assessment completed"
 _ASSESSMENT_FAILED = "[PROWLER_INJECTOR] - Assessment failed"
 _CALLBACK_COMPLETED = "[PROWLER_INJECTOR] - Assessment callback completed"
+_CREDENTIAL_RESOLVED = "[PROWLER_INJECTOR] - Referenced credential resolved"
 
 
 def _specification(arguments: tuple[str, ...] = ()) -> ExecutionSpecification:
@@ -122,9 +127,7 @@ def test_route_selects_exact_typed_compliance_once(
     contract = _contract(route)
     contract._client_factory = factory
 
-    contract.execute(
-        ProwlerConfig(), contract.parse_input(provider_forms[provider_name])
-    )
+    contract.execute(ProwlerConfig(), resolved_provider(contract, provider_name))
 
     assert len(factory.calls) == 1
     assert factory.calls[0][2:] == ((), None, compliance)
@@ -205,7 +208,7 @@ def test_unsupported_contract_selector_is_rejected_pre_client(
     contract = InvalidNis2Contract(factory)
 
     with pytest.raises(ValueError, match="unsupported NIS2 compliance selection"):
-        contract.execute(ProwlerConfig(), contract.parse_input(provider_forms["aws"]))
+        contract.execute(ProwlerConfig(), resolved_provider(contract, "aws"))
 
     assert factory.calls == []
 
@@ -235,7 +238,7 @@ def test_mapping_preserves_model_duplicates_compliance_outputs_and_trace(
     )
     contract = _contract("nis2/aws")
     contract._client_factory = factory
-    provider = contract.parse_input(provider_forms["aws"])
+    provider = resolved_provider(contract, "aws")
 
     outcome = contract.execute(ProwlerConfig(), provider)
     payload = contract.output_payload(outcome.findings)
@@ -325,30 +328,17 @@ class _EngineFactory:
         return self.engine
 
 
-@dataclass
-class _CredentialLease:
-    lifecycle: list[str]
-    path: Path
-
-    def cleanup(self) -> None:
-        self.lifecycle.append("cleanup")
-
-
-@dataclass
-class _CredentialLeaseFactory:
-    lifecycle: list[str]
-    calls: list[tuple[SecretStr, str]] = field(default_factory=list)
-
-    def create(self, secret: SecretStr, *, suffix: str) -> _CredentialLease:
-        self.calls.append((secret, suffix))
-        self.lifecycle.append(f"create:{suffix}")
-        provider_name = "gcp" if suffix == ".json" else "kubernetes"
-        return _CredentialLease(self.lifecycle, _TEMP_PATHS[provider_name])
-
-
 class _InjectApi:
-    def __init__(self) -> None:
+    def __init__(self, provider_name: str) -> None:
+        self.provider_name = provider_name
         self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def resolve_attachment_secret(
+        self, inject_id: str, reference: str, authorisation_code: str
+    ) -> dict[str, Any]:
+        del inject_id, authorisation_code
+        assert reference == ATTACHMENT.reference
+        return PAYLOADS[self.provider_name]
 
     def execution_reception(self, *, inject_id: str, data: dict[str, Any]) -> None:
         self.events.append(("reception", inject_id, data))
@@ -358,9 +348,9 @@ class _InjectApi:
 
 
 class _Helper:
-    def __init__(self) -> None:
+    def __init__(self, provider_name: str) -> None:
         self.api = type("Api", (), {})()
-        self.api.inject = _InjectApi()
+        self.api.inject = _InjectApi(provider_name)
         self.injector_logger = RecordingLogger()
 
 
@@ -382,11 +372,47 @@ def _message(
             "inject_id": f"INJECT-ID-CANARY-{provider_name}",
             "injector_contract_id": str(stable_contract_id(route)),
             "inject_content": content,
-        }
+        },
+        "attachments": ATTACHMENTS,
     }
 
 
-@pytest.mark.parametrize(("route", "provider_name", "compliance"), _ROUTES)
+_RUNTIME_ROUTES = tuple(route for route in _ROUTES if route[1] != "kubernetes")
+_KUBERNETES_ROUTES = tuple(route for route in _ROUTES if route[1] == "kubernetes")
+
+
+@pytest.mark.parametrize(("route", "provider_name", "compliance"), _KUBERNETES_ROUTES)
+def test_kubernetes_route_fails_closed_without_a_kubernetes_secret_type(
+    route: str,
+    provider_name: str,
+    compliance: str,
+    provider_forms: dict[str, dict[str, object]],
+) -> None:
+    """No secret type carries a kubeconfig: the run is refused before the engine."""
+    from prowler.injector import ProwlerInjector
+
+    del compliance
+    lifecycle: list[str] = []
+    engine = _Engine(b"[]", lifecycle)
+    engine_factory = _EngineFactory(engine)
+    contract = _contract(route)
+    contract._client_factory = ProwlerClientFactory(
+        engine_factory, TrackingLeaseFactory(lifecycle)
+    )
+    helper = _Helper(provider_name)
+
+    ProwlerInjector(_config(), helper).process_message(
+        _message(route, provider_name, provider_forms[provider_name])
+    )
+
+    assert engine.requests == []
+    assert "engine" not in lifecycle
+    callback = helper.api.inject.events[1][2]
+    assert callback["execution_status"] == "ERROR"
+    assert all(canary not in json.dumps(callback) for canary in CANARIES[provider_name])
+
+
+@pytest.mark.parametrize(("route", "provider_name", "compliance"), _RUNTIME_ROUTES)
 def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
     route: str,
     provider_name: str,
@@ -409,10 +435,10 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
     lifecycle: list[str] = []
     engine = _Engine(json.dumps(records).encode(), lifecycle)
     engine_factory = _EngineFactory(engine)
-    leases = _CredentialLeaseFactory(lifecycle)
+    leases = TrackingLeaseFactory(lifecycle)
     contract = _contract(route)
     contract._client_factory = ProwlerClientFactory(engine_factory, leases)
-    helper = _Helper()
+    helper = _Helper(provider_name)
 
     ProwlerInjector(_config(), helper).process_message(
         _message(route, provider_name, provider_forms[provider_name])
@@ -428,13 +454,8 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
     )
     assert "-c" not in arguments
     assert "--services" not in arguments
-    if provider_name in _TEMP_PATHS:
-        suffix = ".json" if provider_name == "gcp" else ".yaml"
-        assert lifecycle == [f"create:{suffix}", "engine", "cleanup"]
-        assert len(leases.calls) == 1
-    else:
-        assert lifecycle == ["engine"]
-        assert leases.calls == []
+    assert lifecycle == ["materialize", "engine", "cleanup"]
+    assert len(leases.calls) == 1
     assert tuple(event[0] for event in helper.api.inject.events) == (
         "reception",
         "callback",
@@ -455,43 +476,21 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         "[PROWLER] Raw OCSF evidence (bounded preview)"
     )
     assert "excluded" not in callback["execution_message"][:raw_section_index]
-    trace_identifiers = {
-        "aws": ("123456789012", "eu-west-1"),
-        "azure": ("subscription-123", "AzureCloud"),
-        "gcp": ("acme-prod",),
-        "kubernetes": ("acme-prod-cluster",),
-    }
     assert all(
         marker in callback["execution_message"]
-        for marker in trace_identifiers[provider_name]
+        for marker in TRACE_IDENTIFIERS[provider_name]
     )
     assert route in callback["execution_message"]
     assert f"compliance={compliance}" in callback["execution_message"]
-    credential_fields = {
-        "aws": (
-            "aws_access_key_id",
-            "aws_secret_access_key",
-            "aws_session_token",
-        ),
-        "azure": (
-            "azure_tenant_id",
-            "azure_client_id",
-            "azure_client_secret",
-        ),
-        "gcp": ("gcp_service_account_json",),
-        "kubernetes": ("kubernetes_kubeconfig",),
-    }
-    callback_excluded_canaries = tuple(
-        str(provider_forms[provider_name][field_name])
-        for field_name in credential_fields[provider_name]
-    ) + (
+    callback_excluded_canaries = (
+        *CANARIES[provider_name],
         "PROCESS-ARGV-CANARY",
         "PROCESS-ENV-NAME-CANARY",
         "PROCESS-ENV-VALUE-CANARY",
         "PROCESS-STDOUT-CANARY",
         "PROCESS-STDERR-CANARY",
         "/tmp/PROCESS-WORKDIR-CANARY",  # noqa: S108 - deliberate leak canary
-        *(str(path) for path in _TEMP_PATHS.values()),
+        *leases.paths,
         "EXCEPTION-FIELD-CANARY",
         "EXCEPTION-VALUE-CANARY",
     )
@@ -505,6 +504,7 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         ("debug", _RECEPTION_ACKNOWLEDGED),
         ("debug", _CONTRACT_RESOLVED),
         ("debug", _ASSESSMENT_VALIDATED),
+        ("info", _CREDENTIAL_RESOLVED),
         ("info", _EXECUTION_STARTED),
         ("info", _ASSESSMENT_SUCCEEDED),
         ("debug", _CALLBACK_COMPLETED),
@@ -514,6 +514,7 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         "reception_acknowledged",
         "contract_resolution",
         "input_validation",
+        "credential_resolution",
         "assessment_execution",
         "assessment_completion",
         "callback",
@@ -534,43 +535,23 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         assert event.metadata["contract_id"] == identifier
         assert event.metadata["route"] == route
         assert event.metadata["provider"] == provider_name
-    safe_context = {
-        "aws": {
-            "aws_account_id": "123456789012",
-            "aws_region": "eu-west-1",
-            "aws_session_token_present": True,
-            "aws_endpoint_override_present": False,
-        },
-        "azure": {
-            "azure_tenant_id_present": True,
-            "azure_client_id_present": True,
-            "azure_client_secret_present": True,
-            "azure_subscription_id": "subscription-123",
-            "azure_provider": "AzureCloud",
-        },
-        "gcp": {
-            "gcp_project_id": "acme-prod",
-            "gcp_credentials_present": True,
-        },
-        "kubernetes": {
-            "kubernetes_context": "acme-prod-cluster",
-            "kubernetes_credentials_present": True,
-        },
-    }
-    for event in logs[3:]:
+    validated = logs[3].metadata
+    assert validated is not None
+    assert validated["credential_reference_present"] is True
+    for event in logs[4:]:
         assert event.metadata is not None
         assert all(
             event.metadata[key] == value
-            for key, value in safe_context[provider_name].items()
+            for key, value in SAFE_CONTEXT[provider_name].items()
         )
-    success_metadata = logs[5].metadata
+    success_metadata = logs[6].metadata
     assert success_metadata is not None
     assert success_metadata["status"] == "SUCCESS"
     assert success_metadata["finding_count"] == 2
     assert success_metadata["vulnerability_count"] == 1
     assert success_metadata["raw_record_count"] == 3
     assert success_metadata["raw_output_bytes"] == len(engine.payload)
-    callback_metadata = logs[6].metadata
+    callback_metadata = logs[7].metadata
     assert callback_metadata is not None
     assert callback_metadata["assessment_status"] == "SUCCESS"
     assert callback_metadata["delivery_status"] == "SUCCESS"
@@ -583,21 +564,13 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
     )
     assert all(marker not in repr(logs) for marker in log_excluded_canaries)
 
-    invalid_fields = {
-        "aws": "aws_account_id",
-        "azure": "azure_subscription_id",
-        "gcp": "gcp_project_id",
-        "kubernetes": "kubernetes_context",
-    }
-    invalid_field = invalid_fields[provider_name]
-    invalid_helper = _Helper()
+    invalid_helper = _Helper(provider_name)
     ProwlerInjector(_config(), invalid_helper).process_message(
         _message(
             route,
             provider_name,
             {
                 **provider_forms[provider_name],
-                invalid_field: " ",
                 "EXCEPTION-FIELD-CANARY": "EXCEPTION-VALUE-CANARY",
             },
         )
@@ -613,16 +586,7 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         marker not in json.dumps(invalid_callback) for marker in log_excluded_canaries
     )
     assert engine_factory.calls == 1
-    expected_lifecycle = (
-        ["engine"]
-        if provider_name not in _TEMP_PATHS
-        else [
-            "create:.json" if provider_name == "gcp" else "create:.yaml",
-            "engine",
-            "cleanup",
-        ]
-    )
-    assert lifecycle == expected_lifecycle
+    assert lifecycle == ["materialize", "engine", "cleanup"]
 
     invalid_logs = invalid_helper.injector_logger.events
     assert tuple((event.level, event.message) for event in invalid_logs) == (
@@ -665,7 +629,6 @@ def test_runtime_one_call_exact_compliance_argv_lifecycle_and_canaries(
         "Correct the listed assessment fields and retry."
     )
     assert failure_metadata["issues"] == [
-        {"location": [provider_name, invalid_field], "type": "value_error"},
         {
             "location": [provider_name, "unrecognized_field"],
             "type": "extra_forbidden",
@@ -689,9 +652,9 @@ def test_existing_check_and_service_argv_are_unchanged(
     lifecycle: list[str] = []
     engine = _Engine(b"[]", lifecycle)
     factory = ProwlerClientFactory(
-        _EngineFactory(engine), _CredentialLeaseFactory(lifecycle)
+        _EngineFactory(engine), TrackingLeaseFactory(lifecycle)
     )
-    provider = _contract("aws").parse_input(provider_forms["aws"])
+    provider = resolved_provider(_contract("aws"), "aws")
 
     factory.run(
         ProwlerConfig(executable_path="/fake/prowler"),
@@ -708,9 +671,9 @@ def test_existing_check_and_service_argv_are_unchanged(
 
     second_engine = _Engine(b"[]", [])
     second_factory = ProwlerClientFactory(
-        _EngineFactory(second_engine), _CredentialLeaseFactory([])
+        _EngineFactory(second_engine), TrackingLeaseFactory([])
     )
-    second_provider = _contract("aws").parse_input(provider_forms["aws"])
+    second_provider = resolved_provider(_contract("aws"), "aws")
     second_factory.run(
         ProwlerConfig(executable_path="/fake/prowler"),
         second_provider,
@@ -731,15 +694,9 @@ def test_cross_provider_compliance_rejected_before_adapter_or_engine(
     """Provider/selector pairs are validated before credentials or CLI use."""
     lifecycle: list[str] = []
     engine = _Engine(b"[]", lifecycle)
-    leases = _CredentialLeaseFactory(lifecycle)
+    leases = TrackingLeaseFactory(lifecycle)
     factory = ProwlerClientFactory(_EngineFactory(engine), leases)
-    provider = AwsProviderInput(
-        provider="aws",
-        aws_access_key_id="access",
-        aws_secret_access_key="secret",
-        aws_account_id="123456789012",
-        aws_region="eu-west-1",
-    )
+    provider = parsed_input("aws")
 
     with pytest.raises(ValueError, match="compliance selector"):
         factory.run(

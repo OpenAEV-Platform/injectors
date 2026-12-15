@@ -60,14 +60,8 @@ class RecordingLogger:
 
 @pytest.fixture
 def azure_form() -> dict[str, object]:
-    """Return structurally valid placeholder-only Azure form input."""
-    return {
-        "azure_tenant_id": "CANARY-TENANT",
-        "azure_client_id": "CANARY-CLIENT",
-        "azure_client_secret": "CANARY-SECRET",
-        "azure_subscription_id": "subscription-123",
-        "azure_provider": "AzureCloud",
-    }
+    """Return the Azure form: only the credential picker, which the platform strips."""
+    return {}
 
 
 @pytest.fixture

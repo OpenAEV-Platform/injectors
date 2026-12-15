@@ -36,11 +36,9 @@ from prowler.models.findings import (
     map_command_result_with_evidence,
 )
 from prowler.models.provider_inputs import (
-    AWS_PROVIDER_INPUTS,
-    AZURE_PROVIDER_INPUTS,
-    GCP_PROVIDER_INPUTS,
-    KUBERNETES_PROVIDER_INPUTS,
-    CredentialReferenceProviderInput,
+    AwsProviderInput,
+    AzureProviderInput,
+    GcpProviderInput,
     ProviderInput,
     ProviderInputError,
     validate_provider_input,
@@ -82,9 +80,9 @@ class ClientFactoryPort(Protocol):
         """Run one assessment and return the exact command result."""
 
 
-# Request-summary keys derived from submitted form values.
+# Request-summary keys derived from the credential scope values.
 _FORM_VALUE_REQUEST_KEYS = frozenset(
-    {"account", "region", "subscription", "requested_provider", "project", "context"}
+    {"account", "region", "subscription", "requested_provider", "project"}
 )
 
 
@@ -146,17 +144,6 @@ _CONTRACT_CONFIG = ContractConfig(
 )
 
 
-def _scope_value(provider: ProviderInput, form_field: str, secret_field: str) -> object:
-    """Return the value the assessment really uses for one scope field.
-
-    With a credential reference, it is the value of the resolved credential;
-    with manual credentials, the form value.
-    """
-    if isinstance(provider, CredentialReferenceProviderInput):
-        return provider.scope_value(secret_field)
-    return getattr(provider, form_field, None)
-
-
 class BaseProwlerContract(ABC):
     """Base declaration, parser, form builder, and synchronous execution template."""
 
@@ -195,7 +182,7 @@ class BaseProwlerContract(ABC):
         )
 
     def build_provider_fields(self) -> list[ContractElement]:
-        """Declare exact provider model fields using current plaintext controls."""
+        """Declare the provider form fields: its credential picker only."""
         if self.provider == "all":
             raise TypeError("the universal route must declare its own provider fields")
         return _build_provider_fields(self.provider)
@@ -347,24 +334,18 @@ class BaseProwlerContract(ABC):
             "route": self.route_name,
             "filters": ", ".join(self.check_filters) if self.check_filters else "all",
         }
-        if isinstance(provider, AWS_PROVIDER_INPUTS):
+        if isinstance(provider, AwsProviderInput):
             info.update(
                 account=provider.effective_aws_account_id,
-                region=_scope_value(provider, "aws_region", "aws_default_region"),
+                region=provider.scope_value("aws_default_region"),
             )
-        elif isinstance(provider, AZURE_PROVIDER_INPUTS):
+        elif isinstance(provider, AzureProviderInput):
             info.update(
-                subscription=_scope_value(
-                    provider, "azure_subscription_id", "azure_subscription_id"
-                ),
-                requested_provider=_scope_value(
-                    provider, "azure_provider", "azure_environment"
-                ),
+                subscription=provider.scope_value("azure_subscription_id"),
+                requested_provider=provider.scope_value("azure_environment"),
             )
-        elif isinstance(provider, GCP_PROVIDER_INPUTS):
-            info["project"] = _scope_value(provider, "gcp_project_id", "gcp_project_id")
-        elif isinstance(provider, KUBERNETES_PROVIDER_INPUTS):
-            info["context"] = provider.kubernetes_context
+        elif isinstance(provider, GcpProviderInput):
+            info["project"] = provider.scope_value("gcp_project_id")
         return info
 
     def _trace_request_info(
@@ -437,19 +418,15 @@ class BaseProwlerContract(ABC):
         self,
         raw_input: Mapping[str, object],
         *,
-        credential_attachment: CredentialAttachment | None = None,
+        credential_attachment: CredentialAttachment | None,
     ) -> ProviderInput:
         """Convert ephemeral form values immediately into the strict CHK.002 model.
 
         The credential reference is a platform-side selector rather than a
         provider model field, so it is dropped before the ``extra="forbid"``
-        boundary instead of being rejected there as an unknown input.
-
-        The attached credential picks the path: with one, the reference variant
-        of the provider model is validated and the credential fields are
-        ignored, even when filled; without one, the strict legacy model is
-        validated. Kubernetes credentials are always legacy, but an attached
-        credential is kept so that it fails as incompatible.
+        boundary instead of being rejected there as an unknown input. The
+        attached credential is the only source of the provider access: an
+        inject without one is rejected.
         """
         if "provider" in raw_input:
             raise ContractInputError.from_validation(
@@ -460,11 +437,6 @@ class BaseProwlerContract(ABC):
             for key, value in raw_input.items()
             if key != CREDENTIAL_REFERENCE_KEY
         }
-        if self.provider == "aws":
-            for field in ("aws_session_token", "aws_endpoint_url"):
-                value = candidate.get(field)
-                if type(value) is str and value == "":
-                    candidate[field] = None
         candidate["provider"] = self.provider
         try:
             return validate_provider_input(candidate, credential_attachment)

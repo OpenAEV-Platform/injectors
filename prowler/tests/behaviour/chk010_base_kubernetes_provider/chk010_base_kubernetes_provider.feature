@@ -7,20 +7,24 @@ Feature: CHK.010 Kubernetes base provider
     When the default contracts are serialized
     Then exactly four contracts are registered in canonical order
     And the Kubernetes UUIDv5 and external ID are stable
-    And it inherits the Kubernetes fields and shared outputs
+    And its only field is the credential picker and it inherits the shared outputs
 
   Scenario: Invalid Kubernetes input is rejected locally
-    Given a blank kubeconfig or context value
+    Given a form carrying a kubeconfig or context value, or no credential reference
     When the Kubernetes contract parses the form
     Then it rejects the request without authenticating or dispatching Prowler
 
-  Scenario: Valid Kubernetes input requests the complete provider scope
-    Given a nonblank Kubernetes kubeconfig and context
+  Scenario: Valid Kubernetes input is dispatched to the client once
+    Given a Kubernetes injection with a credential reference
     When the Kubernetes contract executes
     Then the client is invoked exactly once
-    And one closed temporary YAML credential lease is usable during fake engine execution
-    And the lease is cleaned after every execution outcome
     And no service, check, or compliance narrowing is present
+
+  Scenario: A credential without a kubeconfig never starts Prowler
+    Given a resolved credential whose type carries no kubeconfig
+    When the real client composition runs
+    Then the credential is reported incompatible before any subprocess starts
+    And no temporary file remains
 
   Scenario: Only normalized Kubernetes findings are emitted
     Given ordered OCSF records for Kubernetes and other cloud providers
@@ -37,7 +41,7 @@ Feature: CHK.010 Kubernetes base provider
     And credentials and process internals are absent
 
   Scenario: OpenAEV runtime failure is safe
-    Given an invalid Kubernetes injection containing secret canaries
+    Given a Kubernetes injection without a credential reference and containing secret canaries
     When the injector receives the message
     Then no Prowler request is made
     And one ERROR callback contains no secret canary

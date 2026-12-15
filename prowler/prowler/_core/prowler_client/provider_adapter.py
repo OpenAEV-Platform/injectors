@@ -20,13 +20,9 @@ from pyoaev.credential import (
 from prowler._core.cli_engine.contracts import EnvironmentValue
 from prowler.models.provider_inputs import (
     AwsProviderInput,
-    AwsReferenceProviderInput,
     AzureProviderInput,
-    AzureReferenceProviderInput,
     CredentialReferenceProviderInput,
     GcpProviderInput,
-    GcpReferenceProviderInput,
-    KubernetesProviderInput,
     ProviderInput,
 )
 
@@ -80,80 +76,8 @@ class ProviderInvocationAdapter:
         self._credential_leases = credential_leases
 
     def adapt(self, provider: ProviderInput) -> ProviderInvocation:
-        """Return the invocation for one validated provider input."""
-        if isinstance(provider, CredentialReferenceProviderInput):
-            return self._adapt_reference(provider)
-        if isinstance(provider, AwsProviderInput):
-            environment: list[tuple[str, EnvironmentValue]] = [
-                ("AWS_ACCESS_KEY_ID", SecretStr(provider.aws_access_key_id)),
-                ("AWS_SECRET_ACCESS_KEY", provider.aws_secret_access_key),
-            ]
-            if provider.aws_session_token is not None:
-                environment.append(("AWS_SESSION_TOKEN", provider.aws_session_token))
-            if provider.aws_endpoint_url is not None:
-                environment.append(("AWS_ENDPOINT_URL", provider.aws_endpoint_url))
-            return ProviderInvocation(
-                arguments=(
-                    "aws",
-                    "--region",
-                    provider.aws_region,
-                ),
-                environment=tuple(environment),
-            )
-        if isinstance(provider, AzureProviderInput):
-            return ProviderInvocation(
-                arguments=(
-                    "azure",
-                    "--sp-env-auth",
-                    "--subscription-ids",
-                    provider.azure_subscription_id,
-                    "--azure-region",
-                    provider.azure_provider,
-                ),
-                environment=(
-                    ("AZURE_TENANT_ID", SecretStr(provider.azure_tenant_id)),
-                    ("AZURE_CLIENT_ID", SecretStr(provider.azure_client_id)),
-                    ("AZURE_CLIENT_SECRET", provider.azure_client_secret),
-                ),
-            )
-        if isinstance(provider, GcpProviderInput):
-            lease = self._credential_leases.create(
-                provider.gcp_service_account_json, suffix=".json"
-            )
-            return ProviderInvocation(
-                arguments=(
-                    "gcp",
-                    "--credentials-file",
-                    str(lease.path),
-                    "--project-ids",
-                    provider.gcp_project_id,
-                ),
-                environment=(),
-                credential_leases=(lease,),
-            )
-        if isinstance(provider, KubernetesProviderInput):
-            lease = self._credential_leases.create(
-                provider.kubernetes_kubeconfig, suffix=".yaml"
-            )
-            return ProviderInvocation(
-                arguments=(
-                    "kubernetes",
-                    "--kubeconfig-file",
-                    str(lease.path),
-                    "--context",
-                    provider.kubernetes_context,
-                ),
-                environment=(),
-                credential_leases=(lease,),
-            )
-        raise TypeError("provider must be a supported provider input")
-
-    def _adapt_reference(
-        self, provider: CredentialReferenceProviderInput
-    ) -> ProviderInvocation:
         """Materialize the resolved secret into the exact Prowler environment.
 
-        The legacy credential fields do not exist on a reference input, and
         Prowler runs with an exact environment, so the resolved credential can
         never be combined with another one. Every materialized value is wrapped
         as a secret; the lease removes the materialized files on cleanup.
@@ -170,13 +94,6 @@ class ProviderInvocationAdapter:
                 (name, SecretStr(value))
                 for name, value in sorted(lease.credential.env.items())
             ]
-            if (
-                isinstance(provider, AwsReferenceProviderInput)
-                and provider.aws_endpoint_url is not None
-                # The endpoint of the credential wins over the form one.
-                and "AWS_ENDPOINT_URL" not in lease.credential.env
-            ):
-                environment.append(("AWS_ENDPOINT_URL", provider.aws_endpoint_url))
             if (
                 isinstance(
                     resolved, AzureServicePrincipalSecret | AzureManagedIdentitySecret
@@ -245,15 +162,16 @@ def _reference_arguments(
     """Pick the Prowler provider flags from the resolved secret type.
 
     Region, subscription, and project come from the secret only, checked
-    beforehand by ``missing_scope_fields``.
+    beforehand by ``missing_scope_fields``. No secret type carries a Kubernetes
+    kubeconfig yet: a Kubernetes provider ends as incompatible.
     """
-    if isinstance(provider, AwsReferenceProviderInput) and isinstance(
+    if isinstance(provider, AwsProviderInput) and isinstance(
         resolved, AwsAccessKeySecret | AwsAssumeRoleSecret
     ):
         # The assume-role profile is selected through AWS_PROFILE.
         region = _required(provider.scope_value("aws_default_region"))
         return ("aws", "--region", region)
-    if isinstance(provider, AzureReferenceProviderInput) and isinstance(
+    if isinstance(provider, AzureProviderInput) and isinstance(
         resolved, AzureServicePrincipalSecret | AzureManagedIdentitySecret
     ):
         authentication = (
@@ -270,7 +188,7 @@ def _reference_arguments(
             "--azure-region",
             resolved.azure_environment,
         )
-    if isinstance(provider, GcpReferenceProviderInput) and isinstance(
+    if isinstance(provider, GcpProviderInput) and isinstance(
         resolved, GcpServiceAccountSecret | GcpOAuth2Secret
     ):
         project = _required(provider.scope_value("gcp_project_id"))
