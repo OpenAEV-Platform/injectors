@@ -32,3 +32,9 @@ class NoTargetsRecovered(ShodanClientError):
     """Raised when no targets could be resolved from input data."""
 
     pass
+
+
+class ShodanRequestError(ShodanClientError):
+    """Raised when a Shodan request the inject cannot do without fails."""
+
+    pass

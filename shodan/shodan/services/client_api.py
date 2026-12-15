@@ -19,6 +19,7 @@ from shodan.models import (
     NormalizeInputData,
     NoTargetsRecovered,
     Operator,
+    ShodanRequestError,
     ShodanRestAPI,
     TargetsType,
 )
@@ -123,6 +124,9 @@ class ShodanClientAPI:
 
         Returns:
             dict[str, Any]: Dictionary containing user account information from Shodan.
+
+        Raises:
+            ShodanRequestError: If the quota request fails, with the API key masked in its message.
         """
         self.helper.injector_logger.info(
             f"{LOG_PREFIX} - Preparation for user quota recovery...",
@@ -226,6 +230,14 @@ class ShodanClientAPI:
                         "reason": type(inner_exception).__name__,
                         "error": self._redact_api_key(str(inner_exception)),
                     }
+
+                if targets == ["user_info"]:
+                    # The output needs the quota; without it, report the failure. "from None" keeps the
+                    # original exception, whose message quotes the API key, out of the traceback.
+                    raise ShodanRequestError(
+                        f"The Shodan quota request failed ({response_filtered['reason']}): "
+                        f"{response_filtered['error']}"
+                    ) from None
 
                 results.append(
                     {
