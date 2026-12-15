@@ -51,3 +51,16 @@ def test_base_asset_output_is_not_finding_compatible():
         assert asset_outputs, contract["contract_id"]
         for asset_output in asset_outputs:
             assert asset_output["isFindingCompatible"] is False
+
+
+def test_only_contracts_with_a_cve_output_offer_the_vulnerability_expectation():
+    # A vulnerability expectation is answered by a CVE output only: without one it would stay
+    # pending until it expires.
+    for contract in ShodanContracts().contracts():
+        content = json.loads(contract["contract_content"])
+        has_expectations = any(
+            field["key"] == "expectations" for field in content["fields"]
+        )
+        assert has_expectations == ("cve" in _finding_types(contract)), contract[
+            "contract_id"
+        ]
