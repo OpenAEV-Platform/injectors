@@ -30,7 +30,6 @@ new_version = args.new_version
 branch_injectors = args.branch_injectors
 github_token = args.github_token
 
-os.environ["DRONE_COMMIT_AUTHOR"] = "Filigran-Automation"
 os.environ["GIT_AUTHOR_NAME"] = "Filigran Automation"
 os.environ["GIT_AUTHOR_EMAIL"] = "automation@filigran.io"
 os.environ["GIT_COMMITTER_NAME"] = "Filigran Automation"
