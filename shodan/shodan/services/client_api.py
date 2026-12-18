@@ -1,3 +1,4 @@
+import re
 from typing import Any, Union
 from urllib.parse import quote_plus, urljoin
 
@@ -19,6 +20,7 @@ from shodan.models import (
     NormalizeInputData,
     NoTargetsRecovered,
     Operator,
+    ShodanRequestError,
     ShodanRestAPI,
     TargetsType,
 )
@@ -62,6 +64,11 @@ class ShodanClientAPI:
         if "?query" in url:
             return url.split("&key=")[0]
         return url.split("?key=")[0]
+
+    @staticmethod
+    def _redact_api_key(text: str) -> str:
+        """Masks every `key=` query parameter of a text, such as an error message quoting a URL."""
+        return re.sub(r"key=[^&\s'\")]+", "key=***", text)
 
     @staticmethod
     def _build_query(query_params: dict[str, tuple[str, Operator]]) -> str:
@@ -118,6 +125,9 @@ class ShodanClientAPI:
 
         Returns:
             dict[str, Any]: Dictionary containing user account information from Shodan.
+
+        Raises:
+            ShodanRequestError: If the quota request fails, with the API key masked in its message.
         """
         self.helper.injector_logger.info(
             f"{LOG_PREFIX} - Preparation for user quota recovery...",
@@ -202,18 +212,33 @@ class ShodanClientAPI:
             except RetryError as retry_exc:
                 inner_exception = retry_exc.last_attempt.exception()
 
-                request = inner_exception.request
                 request_filtered = {
-                    "method": request.method,
+                    "method": http_method,
                     "url": f"{http_method} {self._secure_url(target_url)}",
                 }
 
-                response = inner_exception.response
-                response_filtered = {
-                    "status_code": response.status_code,
-                    "reason": response.reason,
-                    "error": response.text,
-                }
+                response = getattr(inner_exception, "response", None)
+                if response is not None:
+                    response_filtered = {
+                        "status_code": response.status_code,
+                        "reason": response.reason,
+                        "error": response.text,
+                    }
+                else:
+                    # A connection error has no response, and its message quotes the URL, API key included.
+                    response_filtered = {
+                        "status_code": None,
+                        "reason": type(inner_exception).__name__,
+                        "error": self._redact_api_key(str(inner_exception)),
+                    }
+
+                if targets == ["user_info"]:
+                    # The output needs the quota; without it, report the failure. "from None" keeps the
+                    # original exception, whose message quotes the API key, out of the traceback.
+                    raise ShodanRequestError(
+                        f"The Shodan quota request failed ({response_filtered['reason']}): "
+                        f"{response_filtered['error']}"
+                    ) from None
 
                 results.append(
                     {

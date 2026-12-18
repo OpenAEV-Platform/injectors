@@ -11,6 +11,7 @@ from shodan.models.exceptions import (
     InvalidTargetPropertySelectorError,
     MissingRequiredFieldError,
     NoTargetsRecovered,
+    ShodanRequestError,
 )
 from shodan.models.normalize_input_data import (
     ContractType,
@@ -33,6 +34,7 @@ __all__ = [
     "InvalidTargetPropertySelectorError",
     "InvalidTargetFieldError",
     "NoTargetsRecovered",
+    "ShodanRequestError",
     "ShodanRestAPI",
     "ContractType",
     "ContractHTTPDefinition",
