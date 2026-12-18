@@ -80,6 +80,7 @@ jobs:
           working_directory: ~/openaev/<< parameters.injector_name >>
           command: |
             echo "Running tests for injector: << parameters.injector_name >>"
+            bash ~/openaev/scripts/wait_pyoaev.sh
             poetry install --with dev,test
             # pyoaev follows the ref: client-python main on main, the same
             # release/* branch on a release branch, the pinned version on a tag
@@ -130,7 +131,17 @@ jobs:
               docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${PYOAEV_SHA}" .
             else
               echo "pyoaev source: the version pinned in pyproject.toml (tag build, no override)"
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" .
+              bash ~/openaev/scripts/wait_pyoaev.sh
+              # The remote Docker engine reaches PyPI through other CDN nodes
+              # than this job, which can still miss a pyoaev just uploaded
+              for attempt in 1 2 3; do
+                docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" . && break
+                if [ "${attempt}" = 3 ]; then
+                  exit 1
+                fi
+                echo "Build failed, trying again in 60s (attempt ${attempt} of 3)"
+                sleep 60
+              done
             fi
             docker run --rm --entrypoint python3 "${IMAGE}" -c 'import importlib.metadata as m; print("pyoaev in image:", m.version("pyoaev"))' || echo "pyoaev in image: not readable"
 
