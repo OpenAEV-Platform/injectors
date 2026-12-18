@@ -71,7 +71,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && hashFiles(format('{0}/coverage.xml', matrix.injector)) != '' }}
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           root_dir: ${{ github.workspace }}
@@ -81,7 +81,7 @@ jobs:
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() && hashFiles(format('{0}/junit.xml', matrix.injector)) != '' }}
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results
