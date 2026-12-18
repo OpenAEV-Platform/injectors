@@ -4,17 +4,14 @@ from typing import Dict, List, Tuple
 
 from email_smtp.contracts import EmailContractId
 from email_smtp.models import ConfigLoader
-from email_smtp.models.exceptions import (
-    AttachmentDownloadError,
-    InvalidContractError,
-    MissingRequiredFieldError,
-)
+from email_smtp.models.exceptions import InvalidContractError
 from email_smtp.services import EmailClient, EmailPayloadBuilder, ExecutionResult
 from email_smtp.services.signature_service import EmailSignatureService
 from pyoaev.helpers import OpenAEVInjectorHelper
 from pyoaev.signatures import SignatureManager
 
 from injector_common.data_helpers import DataHelpers
+from injector_common.inject_documents import download_inject_documents
 
 LOG_PREFIX = "[EMAIL_SMTP_INJECTOR]"
 
@@ -41,7 +38,7 @@ class EmailSMTPInjector:
         content = DataHelpers.get_content(data)
         payload = EmailPayloadBuilder.build(content)
         if attachments is None:
-            attachments = self._extract_attachments(data)
+            attachments = download_inject_documents(self.helper.api, data)
         self.helper.injector_logger.info(
             f"{LOG_PREFIX} - Crafting email",
             {
@@ -86,51 +83,6 @@ class EmailSMTPInjector:
             )
         return result
 
-    def _extract_attachments(self, data: Dict) -> List[Tuple[str, bytes]]:
-        documents = data.get("injection", {}).get("inject_documents", [])
-        attachments = [doc for doc in documents if doc.get("document_attached") is True]
-        if not attachments:
-            return []
-
-        extracted_attachments: List[Tuple[str, bytes]] = []
-        for attachment in attachments:
-            attachment_name = attachment.get("document_name")
-            if not attachment_name:
-                raise MissingRequiredFieldError("Attachment is missing a document_name")
-            document_id = attachment.get("document_id")
-            if not document_id:
-                raise MissingRequiredFieldError(
-                    f"Attachment is missing a document_id: {attachment_name}"
-                )
-            response = self.helper.api.document.download(document_id)
-            status_code = (
-                response.get("status_code")
-                if isinstance(response, dict)
-                else getattr(response, "status_code", None)
-            )
-            if status_code != 200:
-                raise AttachmentDownloadError(
-                    f"Attachment download failed for {attachment_name}"
-                )
-            content = (
-                response.get("content")
-                if isinstance(response, dict)
-                else getattr(response, "content", None)
-            )
-            if content is None:
-                raise AttachmentDownloadError(
-                    f"Attachment content missing for {attachment_name}"
-                )
-            if isinstance(content, str):
-                content = content.encode()
-            if not isinstance(content, (bytes, bytearray)):
-                raise AttachmentDownloadError(
-                    f"Attachment content is not binary for {attachment_name}"
-                )
-            extracted_attachments.append((attachment_name, bytes(content)))
-
-        return extracted_attachments
-
     def process_message(self, data: Dict) -> None:
         start = time.time()
         inject_id = DataHelpers.get_inject_id(data)
@@ -147,7 +99,7 @@ class EmailSMTPInjector:
         execution_signature = self.signature_service.build_execution_signature()
 
         try:
-            attachments = self._extract_attachments(data)
+            attachments = download_inject_documents(self.helper.api, data)
             result = self.execute(data, attachments=attachments)
 
             content = DataHelpers.get_content(data)
