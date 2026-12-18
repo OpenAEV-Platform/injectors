@@ -128,14 +128,14 @@ jobs:
             if [ -n "${PYOAEV_REF}" ]; then
               PYOAEV_SHA=$(bash ~/openaev/scripts/pyoaev_ref.sh resolve)
               echo "pyoaev source: client-python ${PYOAEV_REF} (${PYOAEV_SHA})"
-              docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${PYOAEV_SHA}" .
+              docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" --build-arg INJECTOR_COMMIT="${CIRCLE_SHA1}" --build-arg PYOAEV_GIT_BRANCH_OVERRIDE="${PYOAEV_SHA}" .
             else
               echo "pyoaev source: the version pinned in pyproject.toml (tag build, no override)"
               bash ~/openaev/scripts/wait_pyoaev.sh
               # The remote Docker engine reaches PyPI through other CDN nodes
               # than this job, which can still miss a pyoaev just uploaded
               for attempt in 1 2 3; do
-                docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" . && break
+                docker build --pull --progress=plain --build-context injector_common=../injector_common -t "${IMAGE}" --build-arg INJECTOR_COMMIT="${CIRCLE_SHA1}" . && break
                 if [ "${attempt}" = 3 ]; then
                   exit 1
                 fi
