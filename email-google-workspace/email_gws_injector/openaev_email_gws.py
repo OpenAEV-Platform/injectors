@@ -8,8 +8,8 @@ from email_gws_injector.helpers.email_helper import EmailMessageBuilder
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 
 from injector_common.data_helpers import DataHelpers
-from injector_common.inject_documents import download_inject_documents
 from injector_common.dump_config import intercept_dump_argument
+from injector_common.inject_documents import download_inject_documents
 
 
 class OpenAEVEmailGWSInjector:
