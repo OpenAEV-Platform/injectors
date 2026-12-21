@@ -1,16 +1,18 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from email_smtp.contracts import EmailContractId
 from email_smtp.models.exceptions import (
     CustomHeaderValidationError,
     InvalidContractError,
-    MissingRequiredFieldError,
 )
 from email_smtp.services.email_client import ExecutionResult
 from pyoaev.signatures.types import SignatureTypes
 
 CONTRACT_ID = EmailContractId.CRAFT_EMAIL
+
+
+AUTHORISATION = "authorisation-code"
 
 
 def _data(contract_id=CONTRACT_ID, content=None, documents=None):
@@ -28,7 +30,17 @@ def _data(contract_id=CONTRACT_ID, content=None, documents=None):
                 "body": "Body",
             },
             "inject_documents": documents or [],
-        }
+        },
+        "attachments": {
+            "credential_references": None,
+            # The platform lists the attached documents only.
+            "document_ids": [
+                d["document_id"]
+                for d in documents or []
+                if d.get("document_attached") and d.get("document_id")
+            ],
+            "authorisation_code": AUTHORISATION,
+        },
     }
 
 
@@ -41,10 +53,9 @@ def test_execute_rejects_unknown_contract(email_injector):
 def test_execute_sends_email_with_downloaded_attachments(
     mock_send_email, email_injector
 ):
-    email_injector.helper.api.document.download.return_value = {
-        "status_code": 200,
-        "content": b"attachment",
-    }
+    email_injector.helper.api.inject.resolve_attachment_document.return_value = (
+        MagicMock(content=b"attachment")
+    )
     mock_send_email.return_value = ExecutionResult(success=True, message="sent")
 
     result = email_injector.execute(
@@ -60,7 +71,9 @@ def test_execute_sends_email_with_downloaded_attachments(
     )
 
     assert result.success
-    email_injector.helper.api.document.download.assert_called_once_with("document-1")
+    email_injector.helper.api.inject.resolve_attachment_document.assert_called_once_with(
+        "inject-1", "document-1", AUTHORISATION
+    )
     assert mock_send_email.call_args.kwargs["attachments"] == [
         ("report.txt", b"attachment")
     ]
@@ -86,20 +99,6 @@ def test_execute_parses_and_forwards_custom_headers(mock_send_email, email_injec
         ("X-OpenAEV-Test", "true"),
         ("X-OpenAEV-Trace-ID", "abc-123"),
     ]
-
-
-def test_extract_attachments_requires_document_id(email_injector):
-    with pytest.raises(MissingRequiredFieldError, match="missing a document_id"):
-        email_injector._extract_attachments(
-            _data(
-                documents=[
-                    {
-                        "document_attached": True,
-                        "document_name": "report.txt",
-                    }
-                ]
-            )
-        )
 
 
 @pytest.mark.parametrize(
@@ -367,8 +366,10 @@ def test_process_message_output_structured_includes_attachment_hashes(
     mock_send_email.return_value = ExecutionResult(success=True, message="sent")
 
     attachment_content = b"malicious-pdf-content"
-    mock_response = {"status_code": 200, "content": attachment_content}
-    email_injector.helper.api.document.download.return_value = mock_response
+    mock_response = MagicMock(content=attachment_content)
+    email_injector.helper.api.inject.resolve_attachment_document.return_value = (
+        mock_response
+    )
 
     content = {
         "smtp_hostname": "smtp.example.com",
