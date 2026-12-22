@@ -10,12 +10,21 @@ offers the hybrid group X25519MLKEM768):
    versions the server accepts. TLS 1.0 and 1.1 need security level 0 on the
    client side, or OpenSSL 3 refuses to offer them at all.
 
+A handshake whose connection fails (timeout, refused, reset) is retried: it says
+nothing about the versions. If it still fails, the endpoint is not assessed rather
+than reported without the version it could not check. Two answers still settle a
+pinned version: a reset, and a silent drop (every attempt timed out) proven aimed
+at that version, because a later pinned handshake got a TLS answer or the main
+handshake chose an older version. Such a version is not accepted. A drop with no
+such proof may be a rate limit on the whole host: the endpoint is not assessed.
+
 No application data is ever sent.
 """
 
 import re
+import time
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from tls_pqc.contracts.tls_pqc_constants import CLIENT_GROUPS, HYBRID_GROUP
 from tls_pqc.helpers.certificate_analyzer import (
@@ -28,6 +37,8 @@ from tls_pqc.helpers.certificate_analyzer import (
 from tls_pqc.helpers.openssl_runner import (
     HandshakeResult,
     Runner,
+    is_connection_failure,
+    is_connection_reset,
     run_s_client,
     s_client_args,
 )
@@ -39,12 +50,16 @@ TLS_VERSIONS = {
     "TLSv1.3": ["-tls1_3"],
 }
 LEGACY_VERSIONS = ("TLSv1.0", "TLSv1.1")
+# Attempts of a handshake whose connection fails, and the pause before each retry.
+CONNECTION_ATTEMPTS = 3
+RETRY_DELAYS = (1.0, 3.0)
+SCAN_TIME_LIMIT_REACHED = "scan time limit reached"
 
 _PROTOCOL = re.compile(r"^\s*Protocol\s*:\s*(\S+)", re.MULTILINE)
 _NEW_LINE = re.compile(r"^New,\s*(\S+),\s*Cipher is\s*(\S+)", re.MULTILINE)
 _CIPHER = re.compile(r"^\s*Cipher\s*:\s*(\S+)", re.MULTILINE)
 _GROUP = re.compile(r"^\s*Negotiated TLS1\.3 group:\s*(\S+)", re.MULTILINE)
-_TEMP_KEY = re.compile(r"^Server Temp Key:\s*([^,\n]+)", re.MULTILINE)
+_TEMP_KEY = re.compile(r"^(?:Server|Peer) Temp Key:\s*([^,\n]+)", re.MULTILINE)
 _NO_CIPHER = "(NONE)"
 
 # The kind of each finding line.
@@ -225,6 +240,7 @@ def parse_handshake(stdout: str) -> Dict[str, Optional[str]]:
 
     OpenSSL 3.5 prints 'Negotiated TLS1.3 group: X25519MLKEM768' for TLS 1.3;
     older layouts and TLS 1.2 give the group in 'Server Temp Key: X25519, 253
+    bits', and a TLS 1.3 session on a classical group in 'Peer Temp Key: X25519, 253
     bits'. A failed handshake reports 'Cipher is (NONE)'.
     """
     version = _first(_PROTOCOL, stdout)
@@ -268,25 +284,41 @@ def probe_endpoint(
     asset_id: Optional[str] = None,
     timeout: float = 10.0,
     runner: Runner = run_s_client,
+    sleep: Callable[[float], None] = time.sleep,
+    deadline: Optional[float] = None,
+    clock: Callable[[], float] = time.time,
 ) -> EndpointReport:
-    """Every handshake of one endpoint, in order: main, then one per version."""
+    """Every handshake of one endpoint, in order: main, then one per version. A
+    failed connection is tried again. No handshake starts or runs past
+    ``deadline``: the endpoint then gets no verdict."""
     report = EndpointReport(host=host, port=port, asset_id=asset_id)
 
-    main = runner(
-        s_client_args(
-            host, port, server_name, ["-groups", CLIENT_GROUPS, "-showcerts"]
-        ),
-        timeout,
-    )
+    def budget() -> float:
+        return timeout if deadline is None else min(timeout, deadline - clock())
+
+    def may_wait(delay: float) -> bool:
+        return deadline is None or clock() + delay < deadline
+
+    def handshake(extra: List[str], retry_reset: bool = True) -> HandshakeResult:
+        return _handshake(
+            runner,
+            s_client_args(host, port, server_name, extra),
+            budget,
+            sleep,
+            lambda result, delay: may_wait(delay)
+            and (retry_reset or not is_connection_reset(result)),
+        )
+
+    if budget() <= 0:
+        report.error = SCAN_TIME_LIMIT_REACHED
+        return report
+    main = handshake(["-groups", CLIENT_GROUPS, "-showcerts"])
     if not handshake_succeeded(main):
         report.error = _error_of(main)
+        if is_connection_failure(main):
+            return report
         # A server may still accept an older version only: check them before
         # calling the endpoint unreachable.
-        report.accepted_versions = _accepted_versions(
-            host, port, server_name, timeout, runner
-        )
-        if not report.accepted_versions:
-            return report
     else:
         session = parse_handshake(main.stdout)
         report.negotiated_version = session["version"]
@@ -294,24 +326,74 @@ def probe_endpoint(
         report.negotiated_group = session["group"]
         report.hybrid_pqc = (session["group"] or "").upper() == HYBRID_GROUP.upper()
         report.certificates = analyze_chain(split_pem_chain(main.stdout))
-        report.accepted_versions = _accepted_versions(
-            host, port, server_name, timeout, runner
-        )
+    accepted = []
+    # Versions whose every attempt timed out while the server answered the main
+    # handshake: a firewall dropping that version, or the whole host rate limited.
+    dropped: Dict[str, HandshakeResult] = {}
+    for version, flags in TLS_VERSIONS.items():
+        if budget() <= 0:
+            report.error = f"{version} not checked: {SCAN_TIME_LIMIT_REACHED}"
+            return report
+        # A reset on a pinned version is the server's answer: not accepted.
+        result = handshake(flags, retry_reset=False)
+        if handshake_succeeded(result) or version == report.negotiated_version:
+            accepted.append(version)
+        elif not is_connection_failure(result) or is_connection_reset(result):
+            # A TLS answer after a drop: the drop was aimed at that version.
+            dropped.clear()
+        elif result.timed_out and handshake_succeeded(main) and budget() > 0:
+            dropped[version] = result
+        else:
+            report.error = f"{version} not checked: {_error_of(result)}"
+            return report
+        if handshake_succeeded(result):
+            dropped.clear()
+    for version, result in dropped.items():
+        # Still unproven: no later answer, and the main handshake did not refuse
+        # it either by choosing an older version.
+        if not _newer(version, report.negotiated_version):
+            report.error = f"{version} not checked: {_error_of(result)}"
+            return report
+    report.accepted_versions = accepted
+    if not accepted and not handshake_succeeded(main):
+        return report
     report.reachable = True
     report.error = None
     return report
 
 
-def _accepted_versions(
-    host: str,
-    port: int,
-    server_name: Optional[str],
-    timeout: float,
+def _newer(version: str, negotiated: Optional[str]) -> bool:
+    """True when ``version`` is newer than the one the main handshake negotiated:
+    the main handshake offered it and the server chose an older one, so the
+    server does not accept it (RFC 8446, 4.2.1)."""
+    order = list(TLS_VERSIONS)
+    return (
+        negotiated in order
+        and version in order
+        and order.index(version) > order.index(negotiated)
+    )
+
+
+def _handshake(
     runner: Runner,
-) -> List[str]:
-    accepted = []
-    for version, flags in TLS_VERSIONS.items():
-        result = runner(s_client_args(host, port, server_name, flags), timeout)
-        if handshake_succeeded(result):
-            accepted.append(version)
-    return accepted
+    args: List[str],
+    budget: Callable[[], float],
+    sleep: Callable[[float], None],
+    may_retry: Callable[[HandshakeResult, float], bool],
+) -> HandshakeResult:
+    """One handshake, run again while its connection fails and ``may_retry`` allows
+    it, at most CONNECTION_ATTEMPTS times. A handshake that got a cipher is kept,
+    even when the connection then fails on shutdown."""
+    result = runner(args, budget())
+    for delay in RETRY_DELAYS[: CONNECTION_ATTEMPTS - 1]:
+        if (
+            handshake_succeeded(result)
+            or not is_connection_failure(result)
+            or not may_retry(result, delay)
+        ):
+            break
+        sleep(delay)
+        if budget() <= 0:
+            break
+        result = runner(args, budget())
+    return result
