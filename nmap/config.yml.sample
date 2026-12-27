@@ -13,6 +13,8 @@ nmap:
   # applied when an inject leaves the field empty
   default_host_timeout_seconds: 300
   default_max_retries: 2
+  # packets per second, TCP scans only; 0 = none
+  default_min_rate: 500
   # whole-run time limit in seconds; unset = platform inject execution threshold - 60 s
   # scan_timeout: 540
 

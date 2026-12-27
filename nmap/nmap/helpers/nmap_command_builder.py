@@ -8,6 +8,7 @@ from nmap.contracts.nmap_constants import (
     MAX_RTT_TIMEOUT_KEY,
     MIN_RATE_KEY,
     PORTS_KEY,
+    SLOW_TIMING_TEMPLATES,
     TCP_CONNECT_SCAN_CONTRACT,
     TCP_SYN_SCAN_CONTRACT,
     TCP_SYN_VERSION_SCAN_CONTRACT,
@@ -82,8 +83,11 @@ class NmapCommandBuilder:
         deployment defaults, an inject that names neither ports nor top ports scans
         the UDP_DEFAULT_TOP_PORTS most common ports, and the retries per port are at
         most UDP_DEFAULT_MAX_RETRIES (a lower deployment value is kept). An explicit
-        value on the inject still wins."""
+        value on the inject still wins. The default minimum rate is left out: hosts
+        limit their ICMP replies, so a faster scan can read closed ports as
+        open|filtered."""
         merged = dict(defaults or {})
+        merged.pop(MIN_RATE_KEY, None)
         retries = merged.get(MAX_RETRIES_KEY)
         if (
             retries is None
@@ -134,6 +138,9 @@ class NmapCommandBuilder:
                 raise ValueError(
                     "Invalid value '0' for --top-ports: expected at least 1"
                 )
+            if key == MIN_RATE_KEY and int(value) == 0:
+                # 0 is no minimum: nmap refuses '--min-rate 0'.
+                continue
             args += [flag, f"{int(value)}{unit or ''}"]
         ports = NmapCommandBuilder._text(options, PORTS_KEY).replace(" ", "")
         if ports:
@@ -161,10 +168,14 @@ class NmapCommandBuilder:
         """Build a list of nmap command-line arguments for a given contract.
 
         ``defaults`` maps a tuning field to the value used when the inject leaves it
-        empty (the injector's safe defaults: --host-timeout, --max-retries). A UDP
-        contract adds its own bounds (udp_defaults)."""
+        empty (the injector's safe defaults: --host-timeout, --max-retries,
+        --min-rate). A UDP contract adds its own bounds (udp_defaults). A slow timing
+        template gets no default minimum rate: it would override the template's
+        pacing."""
         if contract_id in UDP_CONTRACTS:
             defaults = NmapCommandBuilder.udp_defaults(options, defaults)
+        if NmapCommandBuilder._text(options, TIMING_KEY) in SLOW_TIMING_TEMPLATES:
+            defaults = {k: v for k, v in (defaults or {}).items() if k != MIN_RATE_KEY}
         options = NmapCommandBuilder.with_defaults(options, defaults)
         args = ["nmap", "-Pn"]
 

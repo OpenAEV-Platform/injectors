@@ -74,12 +74,14 @@ The injector is configured either through environment variables (recommended, re
 |--------------------------|-------------------------------------|-------------------------------------|---------|-------------|
 | Default host timeout     | `nmap.default_host_timeout_seconds` | `NMAP_DEFAULT_HOST_TIMEOUT_SECONDS` | 300     | `--host-timeout` (seconds) used when an inject leaves *Give up on a host after* empty. `0`: no default (nmap's own, unbounded). |
 | Default max retries      | `nmap.default_max_retries`          | `NMAP_DEFAULT_MAX_RETRIES`          | 2       | `--max-retries` used when an inject leaves *Max retries per port* empty. |
+| Default min rate         | `nmap.default_min_rate`             | `NMAP_DEFAULT_MIN_RATE`             | 500     | `--min-rate` (packets per second) used by the TCP contracts when an inject leaves *Min packets per second* empty. `0`: no default. |
 | Scan time limit          | `nmap.scan_timeout`                 | `NMAP_SCAN_TIMEOUT`                 | /       | Whole-run ceiling in seconds. Unset: the platform's inject execution threshold minus 60 s (read on the platform route `/api/settings`, also for a tenant-scoped injector), or 540 s when it cannot be read. Every run starts with an INFO trace "scan time limit: N s (source: ...)"; the 540 s fallback is said there as a warning and logged once at ERROR. |
 
 ### Timing defaults and the scan time limit
 
-An empty timing field no longer leaves the scan unbounded: the injector applies `--host-timeout 300s` and
-`--max-retries 2` (tunable above). A value set on the inject, `0` included, always wins; the timing template keeps
+An empty timing field no longer leaves the scan unbounded: the injector applies `--host-timeout 300s`,
+`--max-retries 2` and, for the TCP contracts, `--min-rate 500` (tunable above, see [Minimum packet
+rate](#minimum-packet-rate)). A value set on the inject, `0` included, always wins; the timing template keeps
 nmap's default. Existing injects get these defaults with no edit.
 
 nmap skips a host that reaches the host timeout: it writes no port table for it, so any port it had already seen is lost.
@@ -103,6 +105,22 @@ host, not only when the whole asset group is done. A large group shows its resul
 the scan time limit has already reported every host it finished. The terminal callback and the per-target traces are
 retried on a transient network error (connection error, timeout, HTTP 502/503/504: 2 s, 5 s, then 10 s); any other
 error, a deleted inject (404) included, is not retried.
+
+### Minimum packet rate
+
+When nothing answers, nmap stays near 10 packets per second, and a batch of silent hosts is cut at the host timeout
+before its ports are tested. The TCP contracts therefore get a default minimum rate.
+
+The rate and the host timeout must fit together, because the timeout runs for a whole batch at once. A silent batch is
+64 hosts x 1,000 ports x 2 probes = 128,000 probes, so 256 s at 500 packets per second, under the 300 s timeout. When
+you lower `NMAP_DEFAULT_MIN_RATE`, or scan more ports, raise the host timeout accordingly.
+
+- `0` means no minimum: the flag is left out.
+- The timing templates `T0`, `T1` and `T2` get no default rate, since it would override their pacing.
+- The UDP contracts get no default rate: hosts limit their ICMP replies, so a faster scan can report closed ports as
+  `open|filtered`.
+- A rate the network cannot carry loses probes, and an open port can then be reported as filtered. Lower the rate on a
+  slow link.
 
 ## Deployment
 

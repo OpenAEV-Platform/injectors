@@ -127,7 +127,8 @@ class NmapContracts:
         )
 
         # -- TUNING (optional; an empty field keeps nmap's default, except the host
-        # timeout and the retries, which get the injector's safe defaults) --
+        # timeout, the retries and, for TCP, the minimum rate, which get the injector's
+        # safe defaults) --
         timing = ContractSelect(
             key=TIMING_KEY,
             label="Timing template",
@@ -162,7 +163,11 @@ class NmapContracts:
         )
         min_rate = ContractText(
             key=MIN_RATE_KEY,
-            label="Min packets per second (--min-rate)",
+            label=(
+                "Min packets per second (--min-rate, empty = injector default, 500 "
+                "unless the deployment sets NMAP_DEFAULT_MIN_RATE, none with T0, T1 "
+                "or T2; 0 = no minimum)"
+            ),
             mandatory=False,
         )
         top_ports = ContractText(
@@ -184,6 +189,11 @@ class NmapContracts:
                 f"{UDP_DEFAULT_MAX_RETRIES} for UDP, or the deployment default "
                 "NMAP_DEFAULT_MAX_RETRIES when lower)"
             ),
+            mandatory=False,
+        )
+        udp_min_rate = ContractText(
+            key=MIN_RATE_KEY,
+            label="Min packets per second (--min-rate, empty or 0 = no minimum)",
             mandatory=False,
         )
         udp_top_ports = ContractText(
@@ -325,7 +335,7 @@ class NmapContracts:
                     udp_max_retries,
                     host_timeout,
                     max_rtt_timeout,
-                    min_rate,
+                    udp_min_rate,
                     udp_top_ports,
                     udp_ports,
                     scan_timeout,

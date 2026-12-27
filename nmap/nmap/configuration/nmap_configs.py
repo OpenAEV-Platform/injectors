@@ -8,6 +8,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Built-in safe defaults applied when an inject leaves the field empty.
 DEFAULT_HOST_TIMEOUT_SECONDS = 300
 DEFAULT_MAX_RETRIES = 2
+# Fits the host timeout above: the timeout runs for a whole batch at once, and a batch
+# where nothing answers is 64 hosts x 1,000 ports x 2 probes = 128,000 probes, sent in
+# 256 s at this rate.
+DEFAULT_MIN_RATE = 500
 
 
 class ConfigLoaderNmap(BaseSettings):
@@ -35,6 +39,18 @@ class ConfigLoaderNmap(BaseSettings):
         ),
     )
 
+    default_min_rate: NonNegativeInt = Field(
+        default=DEFAULT_MIN_RATE,
+        le=100000,
+        description=(
+            "--min-rate applied to the TCP contracts when an inject leaves 'Min "
+            "packets per second' empty: without it nmap slows down when nothing "
+            "answers and cuts the hosts at the host timeout. Not applied to the UDP "
+            "contracts, nor with the timing templates T0, T1 and T2. An explicit "
+            "value on the inject wins (0: no minimum). 0 here means no default."
+        ),
+    )
+
     scan_timeout: Optional[PositiveInt] = Field(
         default=None,
         description=(
@@ -54,6 +70,7 @@ class ConfigLoaderNmap(BaseSettings):
     @field_validator(
         "default_host_timeout_seconds",
         "default_max_retries",
+        "default_min_rate",
         "scan_timeout",
         mode="before",
     )

@@ -14,12 +14,15 @@ from nmap.configuration.nmap_configs import ConfigLoaderNmap
 from nmap.contracts.nmap_constants import (
     HOST_TIMEOUT_KEY,
     MAX_RETRIES_KEY,
+    MIN_RATE_KEY,
     TCP_SYN_SCAN_CONTRACT,
+    TIMING_KEY,
+    UDP_CONTRACTS,
 )
 from nmap.helpers.nmap_command_builder import NmapCommandBuilder
 from nmap.helpers.nmap_output_parser import TIME_LIMIT_REASON, NmapOutputParser
 
-SAFE_DEFAULTS = {HOST_TIMEOUT_KEY: 300, MAX_RETRIES_KEY: 2}
+SAFE_DEFAULTS = {HOST_TIMEOUT_KEY: 300, MAX_RETRIES_KEY: 2, MIN_RATE_KEY: 500}
 
 
 def _flag(args, flag):
@@ -61,14 +64,65 @@ class TestSafeDefaults(unittest.TestCase):
         self.assertNotIn("--host-timeout", args)
         self.assertNotIn("--max-retries", args)
 
+    def _min_rate(self, options, contract=TCP_SYN_SCAN_CONTRACT, default=500):
+        args = NmapCommandBuilder.build_args(
+            contract,
+            ["10.0.0.1"],
+            options,
+            defaults={**SAFE_DEFAULTS, MIN_RATE_KEY: default},
+        )
+        return _flag(args, "--min-rate")
+
+    def test_default_min_rate(self):
+        # #676: nmap slows down when nothing answers and cuts the hosts.
+        for empty in ({}, {MIN_RATE_KEY: ""}, {TIMING_KEY: ["default"]}, None):
+            self.assertEqual(self._min_rate(empty), "500")
+        self.assertEqual(self._min_rate({MIN_RATE_KEY: "50"}), "50")
+        self.assertIsNone(self._min_rate({}, default=0))
+
+    def test_zero_min_rate_is_no_minimum(self):
+        # nmap refuses "--min-rate 0": the flag is left out, default included.
+        self.assertIsNone(self._min_rate({MIN_RATE_KEY: "0"}))
+        self.assertIsNone(self._min_rate({MIN_RATE_KEY: "0"}, default=0))
+
+    def test_slow_timing_templates_get_no_default_min_rate(self):
+        for template in ("T0", "T1", "T2"):
+            with self.subTest(template=template):
+                self.assertIsNone(self._min_rate({TIMING_KEY: [template]}))
+                self.assertEqual(
+                    self._min_rate({TIMING_KEY: [template], MIN_RATE_KEY: "20"}), "20"
+                )
+        for template in ("T3", "T4", "T5"):
+            with self.subTest(template=template):
+                self.assertEqual(self._min_rate({TIMING_KEY: [template]}), "500")
+
+    def test_udp_contracts_get_no_default_min_rate(self):
+        for contract in UDP_CONTRACTS:
+            with self.subTest(contract=contract):
+                self.assertIsNone(self._min_rate({}, contract))
+                self.assertEqual(self._min_rate({MIN_RATE_KEY: "20"}, contract), "20")
+
+    def test_default_rate_and_host_timeout_fit_a_silent_batch(self):
+        # 64 hosts x 1,000 ports x 2 probes, all inside one host timeout.
+        config = ConfigLoaderNmap()
+        self.assertLess(
+            64 * 1000 * 2,
+            config.default_min_rate * config.default_host_timeout_seconds,
+        )
+
     def test_deployment_config_defaults_and_empty_env(self):
         config = ConfigLoaderNmap()
         self.assertEqual(config.default_host_timeout_seconds, 300)
         self.assertEqual(config.default_max_retries, 2)
+        self.assertEqual(config.default_min_rate, 500)
         self.assertIsNone(config.scan_timeout)
         config = ConfigLoaderNmap(
-            default_host_timeout_seconds="", default_max_retries="", scan_timeout=""
+            default_host_timeout_seconds="",
+            default_max_retries="",
+            default_min_rate="",
+            scan_timeout="",
         )
+        self.assertEqual(config.default_min_rate, 500)
         self.assertEqual(config.default_host_timeout_seconds, 300)
         self.assertEqual(config.default_max_retries, 2)
         self.assertIsNone(config.scan_timeout)
