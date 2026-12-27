@@ -28,7 +28,11 @@ from injector_common.scan_budget import (
 from injector_common.target_completion import TargetCompletion
 from injector_common.targets import Targets
 from nmap.configuration.config_loader import ConfigLoader
-from nmap.contracts.nmap_constants import HOST_TIMEOUT_KEY, MAX_RETRIES_KEY
+from nmap.contracts.nmap_constants import (
+    HOST_TIMEOUT_KEY,
+    MAX_RETRIES_KEY,
+    MIN_RATE_KEY,
+)
 from nmap.helpers.nmap_command_builder import NmapCommandBuilder
 from nmap.helpers.nmap_output_parser import NmapOutputParser
 from nmap.helpers.nmap_stream_runner import run_nmap
@@ -156,6 +160,7 @@ class OpenAEVNmap:
         return {
             HOST_TIMEOUT_KEY: nmap_config.default_host_timeout_seconds,
             MAX_RETRIES_KEY: nmap_config.default_max_retries,
+            MIN_RATE_KEY: nmap_config.default_min_rate,
         }
 
     def scan_time_limit_for(self, inject_value) -> ScanTimeLimit:

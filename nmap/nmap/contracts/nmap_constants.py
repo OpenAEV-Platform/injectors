@@ -20,6 +20,8 @@ UDP_DEFAULT_MAX_RETRIES = 1
 TIMING_KEY = "timing_template"
 TIMING_DEFAULT = "default"
 TIMING_TEMPLATES = ("T0", "T1", "T2", "T3", "T4", "T5")
+# Templates that pace the probes to stay discreet or light on the network.
+SLOW_TIMING_TEMPLATES = ("T0", "T1", "T2")
 MAX_RETRIES_KEY = "max_retries"
 HOST_TIMEOUT_KEY = "host_timeout_seconds"
 MAX_RTT_TIMEOUT_KEY = "max_rtt_timeout_ms"
