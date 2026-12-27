@@ -82,12 +82,19 @@ An empty timing field no longer leaves the scan unbounded: the injector applies 
 `--max-retries 2` (tunable above). A value set on the inject, `0` included, always wins; the timing template keeps
 nmap's default. Existing injects get these defaults with no edit.
 
+nmap skips a host that reaches the host timeout: it writes no port table for it, so any port it had already seen is lost.
+Such a host was not tested. Its trace says `not scanned, host timeout of 300 s reached before the scan finished` (with
+the value in force), and it is not counted as scanned. nmap scans the targets in batches (64 hosts at a time with the
+default 1,000 ports) and the timeout runs for all the hosts of a batch at once, so a batch where nothing answers can be
+cut whole. Raise *Give up on a host after* on the inject, and leave room for it in the scan time limit.
+
 The whole run is bounded by a scan time limit: the inject field *Scan time limit in seconds*
 (`scan_timeout_seconds`), else `NMAP_SCAN_TIMEOUT`, else derived from the platform inject execution threshold. Any
 limit is capped 60 s below that threshold, past which the platform finalizes the inject and refuses late results.
 When the limit is reached nmap is terminated, the hosts it finished are kept (one trace each, ports and services in
 the structured output), every other target gets `not scanned, scan time limit reached`, and the inject ends
-`WARNING` (`ERROR` when no host was finished). The terminal callback is always sent.
+`WARNING` (`ERROR` when no target was scanned: no host was finished, or every finished one was cut by the host
+timeout). The terminal callback is always sent.
 
 ### Results per host as the scan runs
 
@@ -247,6 +254,7 @@ execution view:
 | Host down or no response             | `WARNING`    | `10.0.0.2 (asset db-02): host down or no response`            |
 | Hostname did not resolve             | `WARNING`    | `app.invalid (asset app-03): not scanned, hostname did not resolve` |
 | IP with no result in the report      | `WARNING`    | `10.0.0.9 (asset db-09): not scanned, no result returned by the scan` |
+| Cut by the host timeout              | `WARNING`    | `10.0.0.8 (asset db-08): not scanned, host timeout of 300 s reached before the scan finished` |
 | Not reached before the scan time limit | `WARNING`  | `10.0.0.7 (asset db-07): not scanned, scan time limit reached` |
 
 With `-Pn` Nmap reports every host as up; a host counts as answering when at least one port is open, closed or

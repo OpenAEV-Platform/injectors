@@ -163,6 +163,18 @@ class NmapOutputParser:
         return status is not None and status.get("reason") is None
 
     @staticmethod
+    def _cut_by_host_timeout(host) -> bool:
+        """Whether nmap gave up on the host at its --host-timeout. It then writes the
+        host with timedout="true" and no port table: whatever its status says (up from
+        an ARP reply included), its ports were not tested."""
+        return host.get("timedout") == "true"
+
+    @staticmethod
+    def _host_timeout_reason(host_timeout_seconds: Optional[int]) -> str:
+        value = f" of {host_timeout_seconds} s" if host_timeout_seconds else ""
+        return f"host timeout{value} reached before the scan finished"
+
+    @staticmethod
     def _silence_reason(host) -> Optional[str]:
         """Why a host that did not answer gave no answer, from the report: a host
         discovery that said down, every scanned port filtered with no reply, or every
@@ -221,12 +233,15 @@ class NmapOutputParser:
 
     @staticmethod
     def host_outcomes(
-        host_xml: bytes, target_results: TargetExtractionResult
+        host_xml: bytes,
+        target_results: TargetExtractionResult,
+        host_timeout_seconds: Optional[int] = None,
     ) -> List[TargetOutcome]:
         """The outcome of each target one finished <host> element answers for,
         read while nmap still runs (nmap_stream_runner). A host matching no target
         gives no outcome; a report that does not parse gives none either, the
-        final report then carries the target."""
+        final report then carries the target. ``host_timeout_seconds`` is the
+        --host-timeout of the run, named for a host cut by it."""
         try:
             host = objectify.fromstring(
                 host_xml, objectify.makeparser(resolve_entities=False)
@@ -241,6 +256,9 @@ class NmapOutputParser:
         )
         if not matches:
             return []
+        if NmapOutputParser._cut_by_host_timeout(host):
+            reason = NmapOutputParser._host_timeout_reason(host_timeout_seconds)
+            return [TargetOutcome(m, NOT_SCANNED, reason=reason) for m in matches]
         answered = NmapOutputParser._host_answered(host)
         if not answered:
             reason = NmapOutputParser._silence_reason(host)
@@ -281,6 +299,7 @@ class NmapOutputParser:
         exit_code: int = 0,
         time_limit_seconds: Optional[int] = None,
         time_limit_source: Optional[str] = None,
+        host_timeout_seconds: Optional[int] = None,
     ) -> dict:
         """Parse XML formatted nmap outputs and extract open ports.
 
@@ -288,7 +307,8 @@ class NmapOutputParser:
         or hostnames, never by position: a target nmap emitted no <host> for (an
         unresolved hostname) must not shift the ports of the following hosts onto the
         wrong asset. A host matching no target keeps asset_id None. The targets with no
-        <host> are returned under "missed".
+        <host>, and those nmap gave up on at its --host-timeout
+        (``host_timeout_seconds``, named in the reason), are returned under "missed".
 
         Each target also gets an outcome (host up with its open ports, host down or
         no response, not scanned) under "outcomes", and the global "status" is
@@ -300,7 +320,8 @@ class NmapOutputParser:
         ``time_limit_seconds`` is set when nmap was terminated at its scan time
         limit (``stdout`` then comes from salvage_partial): a target with no <host>
         is not scanned because the time limit was reached, and the status is
-        WARNING when at least one target was scanned, ERROR otherwise.
+        WARNING when at least one target was scanned, ERROR otherwise (a host cut
+        by the host timeout is not scanned).
         """
         xml_parser = objectify.makeparser(resolve_entities=False)
         xml_tree = objectify.fromstring(stdout, xml_parser)
@@ -314,6 +335,8 @@ class NmapOutputParser:
         ports_scans_results = []
         ports_results = []
         reached_values: Set[str] = set()
+        # Values of the hosts nmap scanned to the end (not cut by the host timeout).
+        finished_values: Set[str] = set()
         # Per target value: whether a host for it answered, and its open ports.
         answered: Dict[str, bool] = {}
         silence_by_value: Dict[str, str] = {}
@@ -322,6 +345,9 @@ class NmapOutputParser:
         for host in xml_tree.iterchildren(tag="host"):
             values = NmapOutputParser._host_values(host)
             reached_values |= values
+            cut = NmapOutputParser._cut_by_host_timeout(host)
+            if not cut:
+                finished_values |= values
             matches = NmapOutputParser._matching_resolutions(values, resolutions)
             address_node = host.find("address")
             address = (
@@ -329,7 +355,7 @@ class NmapOutputParser:
                 if address_node is not None
                 else "missing IP"
             )
-            host_answered = NmapOutputParser._host_answered(host)
+            host_answered = not cut and NmapOutputParser._host_answered(host)
             silence = None if host_answered else NmapOutputParser._silence_reason(host)
             host_open_ports = 0
 
@@ -397,6 +423,13 @@ class NmapOutputParser:
                 )
                 for m in missed
             ]
+        missed += [
+            MissedTarget(r, NmapOutputParser._host_timeout_reason(host_timeout_seconds))
+            for r in resolutions
+            if r.target
+            and r.target.lower() in reached_values
+            and r.target.lower() not in finished_values
+        ]
 
         outputs: Dict = {"scan_results": ports_scans_results, "ports": ports_results}
         # Raw stdout (the nmap XML report), stored as a single non-finding-compatible

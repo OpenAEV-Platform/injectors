@@ -65,6 +65,7 @@ class TestOpenAEVNmap(unittest.TestCase):
             message_data.target_results,
             stderr=m_subprocess_run.return_value.stderr,
             exit_code=m_subprocess_run.return_value.returncode,
+            host_timeout_seconds=ANY,
         )
         self.assertEqual(nmap_output, m_xmlparse.return_value)
 

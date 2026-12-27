@@ -59,11 +59,16 @@ class OpenAEVNmap:
         completion = completion or self._target_completion(msg_data)
         # Build Arguments to execute
         targets = msg_data.get_targets()
+        defaults = self.tuning_defaults()
         nmap_args = NmapCommandBuilder.build_args(
             msg_data.contract_id,
             targets,
             msg_data.scan_options,
-            defaults=self.tuning_defaults(),
+            defaults=defaults,
+        )
+        # Named in the outcome of a host nmap gave up on.
+        host_timeout = NmapCommandBuilder.host_timeout_seconds(
+            msg_data.scan_options, defaults
         )
         time_limit = self.scan_time_limit_for(msg_data.scan_timeout)
         scan_timeout = time_limit.seconds
@@ -90,7 +95,9 @@ class OpenAEVNmap:
             outcomes = [
                 o
                 for o in NmapOutputParser.host_outcomes(
-                    host_xml, msg_data.target_results
+                    host_xml,
+                    msg_data.target_results,
+                    host_timeout_seconds=host_timeout,
                 )
                 if o.resolution.target.lower() not in reported
             ]
@@ -125,9 +132,10 @@ class OpenAEVNmap:
                 stderr=exc.stderr,
                 time_limit_seconds=scan_timeout,
                 time_limit_source=time_limit.source,
+                host_timeout_seconds=host_timeout,
             )
         else:
-            result = self._parse_result(nmap_args, nmap_result, msg_data)
+            result = self._parse_result(nmap_args, nmap_result, msg_data, host_timeout)
         # After the run: one trace per target not reported while nmap ran (not
         # scanned, unresolved), on its asset.
         send_target_outcome_traces(
@@ -174,7 +182,12 @@ class OpenAEVNmap:
         return self.scan_time_limit_for(inject_value).seconds
 
     @staticmethod
-    def _parse_result(nmap_args, nmap_result, msg_data: MessageData) -> dict:
+    def _parse_result(
+        nmap_args,
+        nmap_result,
+        msg_data: MessageData,
+        host_timeout_seconds: Optional[int] = None,
+    ) -> dict:
         """Parse the report. On a non-zero exit, a report that still parses is kept:
         the inject ends WARNING with the exit code and nmap's stderr when at least one
         target was scanned, ERROR when none was. A report that does not parse raises
@@ -187,6 +200,7 @@ class OpenAEVNmap:
                 msg_data.target_results,
                 stderr=nmap_result.stderr,
                 exit_code=returncode,
+                host_timeout_seconds=host_timeout_seconds,
             )
         except Exception:
             if not returncode:

@@ -84,6 +84,11 @@ _HOST_1 = (
     b'<hostnames/><ports><port protocol="tcp" portid="22">'
     b'<state state="open"/><service name="ssh"/></port></ports></host>'
 )
+# nmap gave up on this host at its host timeout: no <ports>.
+_CUT_HOST_2 = (
+    b'<host timedout="true"><status state="up" reason="user-set"/>'
+    b'<address addr="10.0.0.2" addrtype="ipv4"/><hostnames/></host>'
+)
 _HEADER = b'<?xml version="1.0"?><nmaprun scanner="nmap" args="nmap">'
 # A run killed while nmap was working on the second host: its <host> is cut.
 _KILLED = _HEADER + _HOST_1 + b'<host><status state="up"/><address addr="10.0'
@@ -128,6 +133,35 @@ class TestSalvagePartial(unittest.TestCase):
             self.assertEqual(states[target].reason, TIME_LIMIT_REASON)
         self.assertTrue(result["message"].startswith("nmap terminated at its 540 s"))
         self.assertIn("scan_timeout_seconds", result["message"])
+
+    def _killed_after(self, *hosts):
+        return NmapOutputParser.xmlparse(
+            NmapOutputParser.salvage_partial(_HEADER + b"".join(hosts) + b"<host><sta"),
+            "asset-groups",
+            _three_targets(),
+            time_limit_seconds=540,
+            host_timeout_seconds=300,
+        )
+
+    def test_killed_run_with_only_cut_hosts_is_error(self):
+        # #676: the only finished host was cut by the host timeout: nothing scanned.
+        result = self._killed_after(_CUT_HOST_2)
+        self.assertEqual(result["status"], ExecutionStatus.ERROR)
+        self.assertIn("0/3 targets scanned", result["message"])
+        reasons = {o.resolution.target: o.reason for o in result["outcomes"]}
+        self.assertEqual(
+            reasons,
+            {
+                "10.0.0.1": TIME_LIMIT_REASON,
+                "10.0.0.2": "host timeout of 300 s reached before the scan finished",
+                "10.0.0.3": TIME_LIMIT_REASON,
+            },
+        )
+
+    def test_killed_run_with_a_scanned_and_a_cut_host_is_warning(self):
+        result = self._killed_after(_HOST_1, _CUT_HOST_2)
+        self.assertEqual(result["status"], ExecutionStatus.WARNING)
+        self.assertIn("1/3 targets scanned", result["message"])
 
     def test_nothing_scanned_is_error(self):
         result = NmapOutputParser.xmlparse(
@@ -218,6 +252,45 @@ class TestScanTimeLimit(unittest.TestCase):
             "scan time limit: 60 s (source: deployment variable NMAP_SCAN_TIMEOUT)",
             [t["execution_message"] for t in traces],
         )
+
+    @patch.object(module, "run_nmap")
+    def test_cut_host_names_the_host_timeout_in_force(
+        self, m_run, m_configloader, m_helper, _
+    ):
+        # #676: the inject value, else the deployment default, in the trace sent
+        # while nmap runs and in the final result.
+        report = _HEADER + _CUT_HOST_2 + b"</nmaprun>"
+
+        def run(args, timeout, on_host):
+            on_host(_CUT_HOST_2)
+            return MagicMock(stdout=report, stderr=b"", returncode=0)
+
+        m_run.side_effect = run
+        for options, seconds in (({}, 300), ({HOST_TIMEOUT_KEY: "900"}, 900)):
+            with self.subTest(options=options):
+                injector = self._injector(m_configloader, m_helper, scan_timeout=60)
+                target_results = _three_targets()
+                message_data = MagicMock()
+                message_data.inject_id = "inject-id"
+                message_data.contract_id = TCP_SYN_SCAN_CONTRACT
+                message_data.selector_key = "asset-groups"
+                message_data.target_results = target_results
+                message_data.get_targets.return_value = target_results.targets
+                message_data.scan_options = options
+                message_data.scan_timeout = None
+
+                result = injector.nmap_execution(1, message_data)
+
+                expected = f"not scanned, host timeout of {seconds} s reached"
+                traces = [
+                    c.kwargs["data"]
+                    for c in injector.helper.api.inject.execution_callback.call_args_list
+                    if c.kwargs["data"].get("execution_context_identifiers") == ["a2"]
+                ]
+                self.assertEqual(len(traces), 1)
+                self.assertEqual(traces[0]["execution_status"], ExecutionStatus.WARNING)
+                self.assertIn(expected, traces[0]["execution_message"])
+                self.assertIn(expected, result["message"])
 
     def test_tenant_injector_resolves_the_platform_threshold(
         self, m_configloader, m_helper, _

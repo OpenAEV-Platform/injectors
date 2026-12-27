@@ -66,6 +66,16 @@ class NmapCommandBuilder:
         return merged
 
     @staticmethod
+    def host_timeout_seconds(
+        options: Optional[Dict], defaults: Optional[Dict]
+    ) -> Optional[int]:
+        """The --host-timeout in force for a run, in seconds: the inject value, else
+        the deployment default. None when the run has none (0 is nmap's 'no limit')."""
+        merged = NmapCommandBuilder.with_defaults(options, defaults)
+        value = NmapCommandBuilder._text(merged, HOST_TIMEOUT_KEY)
+        return (int(value) or None) if value.isdigit() else None
+
+    @staticmethod
     def udp_defaults(options: Optional[Dict], defaults: Optional[Dict]) -> Dict:
         """The safe defaults of a UDP scan: nmap waits for every silent UDP port and
         retries it, so an unbounded scan of a host takes hours. On top of the

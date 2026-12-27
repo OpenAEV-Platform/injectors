@@ -510,6 +510,108 @@ class NmapOutputParserTest(TestCase):
             "10.0.0.2 (asset a2): host down or no response",
         )
 
+    # ----------------------------------------------------------------
+    # Hosts cut by the host timeout (#676)
+    # ----------------------------------------------------------------
+
+    @staticmethod
+    def _cut_host(addr: str, reason: str = "user-set") -> str:
+        """What nmap writes for a host it gave up on: no <ports>."""
+        return (
+            '<host starttime="1798250413" endtime="1798250713" timedout="true">'
+            f'<status state="up" reason="{reason}" reason_ttl="0"/>'
+            f'<address addr="{addr}" addrtype="ipv4"/><hostnames/></host>'
+        )
+
+    @staticmethod
+    def _results(*addrs: str) -> TargetExtractionResult:
+        return TargetExtractionResult(
+            targets=list(addrs),
+            ip_to_asset_id_map={a: f"a{i}" for i, a in enumerate(addrs, start=1)},
+        )
+
+    def test_host_cut_by_the_host_timeout_is_not_scanned(self):
+        filtered = (
+            '<host><status state="up" reason="user-set"/>'
+            '<address addr="10.0.0.2" addrtype="ipv4"/><hostnames/>'
+            '<ports><extraports state="filtered" count="1000">'
+            '<extrareasons reason="no-response" count="1000"/>'
+            "</extraports></ports></host>"
+        )
+        result = NmapOutputParser.xmlparse(
+            _report(self._cut_host("10.0.0.1"), filtered, _host("10.0.0.3", 22)),
+            "asset-groups",
+            self._results("10.0.0.1", "10.0.0.2", "10.0.0.3"),
+            host_timeout_seconds=300,
+        )
+        self.assertEqual(
+            [(o.status, o.describe()) for o in result["outcomes"]],
+            [
+                (
+                    "WARNING",
+                    "10.0.0.1 (asset a1): not scanned, host timeout of 300 s reached "
+                    "before the scan finished",
+                ),
+                (
+                    "WARNING",
+                    "10.0.0.2 (asset a2): no response, 1000 ports filtered, no reply "
+                    "(host down or every probe dropped)",
+                ),
+                ("EXECUTED", "10.0.0.3 (asset a3): host up, 1 open port"),
+            ],
+        )
+        self.assertEqual(result["status"], "WARNING")
+        self.assertEqual(
+            result["message"].splitlines()[0],
+            "2/3 targets scanned, 1 up, 2 missed, 1 open ports",
+        )
+
+    def test_cut_host_with_a_real_reply_is_not_scanned_in_both_paths(self):
+        """nmap still sends an ARP ping with -Pn to a directly connected host: up is
+        then a real reply, but no port was tested. A cut host reads the same while
+        nmap runs and in the final report."""
+        for reason in ("user-set", "arp-response", "localhost-response"):
+            with self.subTest(reason=reason):
+                host = self._cut_host("10.0.0.1", reason)
+                results = self._results("10.0.0.1")
+                final = NmapOutputParser.xmlparse(
+                    _report(host), "assets", results, host_timeout_seconds=900
+                )["outcomes"]
+                streamed = NmapOutputParser.host_outcomes(
+                    host.encode(), results, host_timeout_seconds=900
+                )
+                self.assertEqual(final, streamed)
+                self.assertEqual(final[0].status, "WARNING")
+                self.assertFalse(final[0].scanned)
+                self.assertEqual(
+                    final[0].describe(),
+                    "10.0.0.1 (asset a1): not scanned, host timeout of 900 s reached "
+                    "before the scan finished",
+                )
+
+    def test_unknown_host_timeout_is_not_guessed(self):
+        result = NmapOutputParser.xmlparse(
+            _report(self._cut_host("10.0.0.1")), "assets", self._results("10.0.0.1")
+        )
+        self.assertEqual(
+            result["outcomes"][0].reason,
+            "host timeout reached before the scan finished",
+        )
+
+    def test_target_cut_once_and_scanned_once_is_scanned(self):
+        """Two targets resolving to one address give two <host>: the address was
+        scanned to the end once."""
+        result = NmapOutputParser.xmlparse(
+            _report(self._cut_host("10.0.0.1"), _host("10.0.0.1", 22)),
+            "assets",
+            self._results("10.0.0.1"),
+            host_timeout_seconds=300,
+        )
+        self.assertEqual(
+            result["outcomes"][0].describe(),
+            "10.0.0.1 (asset a1): host up, 1 open port",
+        )
+
     def test_outcomes_all_hosts_up(self):
         """(b) Every target answered: global EXECUTED."""
         results = TargetExtractionResult(
