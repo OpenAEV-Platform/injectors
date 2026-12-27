@@ -1,4 +1,4 @@
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
@@ -13,7 +13,7 @@ WORKDIR ${installdir}
 ADD . ${installdir}
 RUN cd ${installdir} && poetry build
 
-FROM python:3.14-slim AS runner
+FROM python:3.15-slim AS runner
 
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 RUN pip3 install --no-cache-dir -U pip certifi
