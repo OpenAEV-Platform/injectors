@@ -128,5 +128,44 @@ class ProcessMessageActionOutputTest(unittest.TestCase):
         self.assertNotIn("action_output", outputs)
 
 
+@patch.object(module, "intercept_dump_argument")
+@patch.object(module, "OpenAEVInjectorHelper", autospec=True)
+@patch.object(module, "ConfigLoader")
+class HttpExecutionFilesTest(unittest.TestCase):
+    def test_posts_the_downloaded_documents(self, m_configloader, m_helper, _):
+        m_helper.return_value.api = MagicMock()
+        injector = module.OpenAEVHttp()
+        resolve = injector.helper.api.inject.resolve_attachment_document
+        resolve.return_value = MagicMock(content=b"file")
+        data = {
+            "injection": {
+                "inject_id": "inj-1",
+                "inject_injector_contract": {
+                    "injector_contract_id": module.HTTP_RAW_POST_CONTRACT
+                },
+                "inject_content": {
+                    "uri": "https://example.com",
+                    "basicAuth": False,
+                    "body": "",
+                },
+                "inject_documents": [
+                    {"document_id": "doc-1", "document_name": "a.txt"}
+                ],
+            },
+            "attachments": {
+                "document_ids": ["doc-1"],
+                "authorisation_code": "authorisation-code",
+            },
+        }
+
+        with patch.object(module.requests.Session, "post") as m_post, patch.object(
+            module.HTTPHelpers, "response_parsing"
+        ):
+            injector.http_execution(data)
+
+        resolve.assert_called_once_with("inj-1", "doc-1", "authorisation-code")
+        self.assertEqual(m_post.call_args.kwargs["files"], {"a.txt": b"file"})
+
+
 if __name__ == "__main__":
     unittest.main()

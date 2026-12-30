@@ -15,6 +15,7 @@ from http_query.helpers.helpers import HTTPHelpers
 from pyoaev.helpers import OpenAEVConfigHelper, OpenAEVInjectorHelper
 
 from injector_common.dump_config import intercept_dump_argument
+from injector_common.inject_documents import download_inject_documents
 
 
 class OpenAEVHttp:
@@ -26,16 +27,6 @@ class OpenAEVHttp:
         self.helper = OpenAEVInjectorHelper(
             self.config, open("http_query/img/icon-http.png", "rb")
         )
-
-    def attachments_to_files(self, request_data):
-        documents = request_data["injection"].get("inject_documents", [])
-        attachments = list(filter(lambda d: d["document_attached"] is True, documents))
-        http_files = {}
-        for attachment in attachments:
-            response = self.helper.api.document.download(attachment["document_id"])
-            if response.status_code == 200:
-                http_files[attachment["document_name"]] = response.content
-        return http_files
 
     def http_execution(self, data: Dict):
         # Build headers
@@ -57,7 +48,7 @@ class OpenAEVHttp:
             "injector_contract_id"
         ]
         url = data["injection"]["inject_content"]["uri"]
-        http_files = self.attachments_to_files(data)
+        http_files = dict(download_inject_documents(self.helper.api, data))
         # Get
         if inject_contract == HTTP_GET_CONTRACT:
             response = session.get(url=url, headers=headers)

@@ -17,6 +17,9 @@ if _HAS_PYOAEV:
     from email_m365_injector.openaev_email_m365 import OpenAEVEmailM365Injector
 
 
+AUTHORISATION = "authorisation-code"
+
+
 def _data(contract_id=CONTRACT_ID, content=None, documents=None):
     return {
         "injection": {
@@ -24,7 +27,17 @@ def _data(contract_id=CONTRACT_ID, content=None, documents=None):
             "inject_injector_contract": {"injector_contract_id": contract_id},
             "inject_content": content or {},
             "inject_documents": documents or [],
-        }
+        },
+        "attachments": {
+            "credential_references": None,
+            # The platform lists the attached documents only.
+            "document_ids": [
+                d["document_id"]
+                for d in documents or []
+                if d.get("document_attached") and d.get("document_id")
+            ],
+            "authorisation_code": AUTHORISATION,
+        },
     }
 
 
@@ -64,38 +77,10 @@ class ExecuteTest(TestCase):
         with self.assertRaises(ValueError):
             obj.execute(_data(content=content))
 
-    def test_rejects_attachment_without_document_id(self):
+    def test_sends_the_downloaded_documents(self):
         obj = self._injector()
-        with self.assertRaisesRegex(ValueError, "document_id"):
-            obj._extract_attachments(
-                _data(documents=[{"document_attached": True, "document_name": "a.txt"}])
-            )
-
-    def test_downloads_attached_documents(self):
-        obj = self._injector()
-        obj.helper.api.document.download.return_value = {
-            "status_code": 200,
-            "content": b"file-bytes",
-        }
-        documents = [
-            {
-                "document_id": "doc-1",
-                "document_name": "report.pdf",
-                "document_attached": True,
-            },
-            {
-                "document_id": "doc-2",
-                "document_name": "ignored.txt",
-                "document_attached": False,
-            },
-        ]
-        extracted = obj._extract_attachments(_data(documents=documents))
-        self.assertEqual(extracted, [("report.pdf", b"file-bytes")])
-        obj.helper.api.document.download.assert_called_once_with("doc-1")
-
-    def test_attachment_download_failure_includes_status_code(self):
-        obj = self._injector()
-        obj.helper.api.document.download.return_value = {"status_code": 404}
+        resolve = obj.helper.api.inject.resolve_attachment_document
+        resolve.return_value = MagicMock(content=b"file-bytes")
         documents = [
             {
                 "document_id": "doc-1",
@@ -103,14 +88,12 @@ class ExecuteTest(TestCase):
                 "document_attached": True,
             }
         ]
-        with self.assertRaisesRegex(ValueError, r"report\.pdf \(HTTP 404\)"):
-            obj._extract_attachments(_data(documents=documents))
 
-    def test_no_attachments_when_documents_are_none(self):
-        obj = self._injector()
-        data = _data()
-        data["injection"]["inject_documents"] = None
-        self.assertEqual(obj._extract_attachments(data), [])
+        result = obj.execute(_data(content=self._content(), documents=documents))
+
+        self.assertTrue(result.success)
+        resolve.assert_called_once_with("inject-1", "doc-1", AUTHORISATION)
+        obj.client.send_mail.assert_called_once()
 
 
 @skipUnless(_HAS_PYOAEV, "pyoaev is required to import the injector entrypoint")
