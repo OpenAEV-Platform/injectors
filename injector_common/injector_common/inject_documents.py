@@ -1,9 +1,9 @@
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from injector_common.data_helpers import DataHelpers
 
 
-def download_inject_documents(api: Any, data: Dict) -> List[Tuple[str, bytes]]:
+def download_inject_documents(api: Any, data: dict) -> list[tuple[str, bytes]]:
     """Download the documents the platform listed for the inject being executed.
 
     The platform lists them in ``attachments.document_ids`` with the
@@ -27,7 +27,7 @@ def download_inject_documents(api: Any, data: Dict) -> List[Tuple[str, bytes]]:
     documents = data.get("injection", {}).get("inject_documents") or []
     names = {doc.get("document_id"): doc.get("document_name") for doc in documents}
 
-    files: List[Tuple[str, bytes]] = []
+    files: list[tuple[str, bytes]] = []
     for document_id in document_ids:
         name = names.get(document_id)
         if not name:
